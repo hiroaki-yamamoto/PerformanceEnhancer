@@ -1,6 +1,3 @@
-using System;
-using System.Collections.Generic;
-using System.Reflection;
 using System.Runtime.CompilerServices;
 using HarmonyLib;
 using PerformanceEnhancer.Core.Caches;
@@ -19,7 +16,7 @@ namespace PerformanceEnhancer.Modules.Tps;
 /// mutations with a bounded safety TTL. Supersedes Missile Girl's reduced
 /// beauty sampling.
 /// </summary>
-public sealed class BeautyCellCacheModule : IPatchModule {
+public sealed class BeautyCellCacheModule : PatchModuleBase {
   public const string ModuleId = "OPT-TPS-02";
 
   private readonly record struct CaptureState(
@@ -39,30 +36,25 @@ public sealed class BeautyCellCacheModule : IPatchModule {
   private static AccessTools.FieldRef<HaulDestinationManager, Map>?
     _haulMapRef;
 
-  private static bool _active;
+  private static volatile bool _active;
+
+  /// <summary>Initializes the OPT-TPS-02 module descriptor.</summary>
+  public BeautyCellCacheModule()
+    : base(ModuleId, nameof(OptimizationSettings.EnableBeautyCellCache)) {
+  }
 
   /// <inheritdoc />
-  public string Id => ModuleId;
-
-  /// <inheritdoc />
-  public string SettingKey =>
-    nameof(OptimizationSettings.EnableBeautyCellCache);
-
-  /// <inheritdoc />
-  public bool RequiresRestart => true;
-
-  /// <inheritdoc />
-  public bool IsEnabled(OptimizationSettings settings) =>
+  public override bool IsEnabled(OptimizationSettings settings) =>
     settings.EnableBeautyCellCache;
 
   /// <inheritdoc />
-  public CompatDecision ResolveCompat(
+  public override CompatDecision ResolveCompat(
     MissileGirlState compat,
     OptimizationSettings settings) =>
     compat.ResolveSupersede(compat.BeautyPatchActive, "beauty patch");
 
   /// <inheritdoc />
-  public PatchApplyResult Apply(
+  public override PatchApplyResult Apply(
     Harmony harmony,
     OptimizationSettings settings) {
     _terrainMapRef = AccessTools.FieldRefAccess<TerrainGrid, Map>("map");
@@ -71,31 +63,27 @@ public sealed class BeautyCellCacheModule : IPatchModule {
     _haulMapRef = AccessTools.FieldRefAccess<HaulDestinationManager, Map>(
       "map");
 
+    Type patch = typeof(BeautyCellCacheModule);
     int count = 0;
 
-    MethodInfo cellBeauty = AccessTools.Method(
+    count += HarmonyPatchHelper.PatchRequired(
+      harmony,
       typeof(BeautyUtility),
       nameof(BeautyUtility.CellBeauty),
-      new[] { typeof(IntVec3), typeof(Map), typeof(HashSet<Thing>) })
-      ?? throw new MissingMethodException(
-        nameof(BeautyUtility), nameof(BeautyUtility.CellBeauty));
+      new[] { typeof(IntVec3), typeof(Map), typeof(HashSet<Thing>) },
+      patch,
+      prefix: nameof(PrefixCellBeauty),
+      postfix: nameof(PostfixCellBeauty));
 
-    harmony.Patch(
-      cellBeauty,
-      prefix: new HarmonyMethod(
-        typeof(BeautyCellCacheModule), nameof(PrefixCellBeauty)),
-      postfix: new HarmonyMethod(
-        typeof(BeautyCellCacheModule), nameof(PostfixCellBeauty)));
-    count++;
-
-    count += Postfix(
+    count += HarmonyPatchHelper.PatchRequired(
       harmony, typeof(Thing), nameof(Thing.SpawnSetup),
-      new[] { typeof(Map), typeof(bool) }, nameof(OnThingSpawned));
-    count += Postfix(
+      new[] { typeof(Map), typeof(bool) }, patch,
+      postfix: nameof(OnThingSpawned));
+    count += HarmonyPatchHelper.PatchRequired(
       harmony, typeof(Thing), nameof(Thing.DeSpawn),
-      new[] { typeof(DestroyMode) }, nameof(OnThingDeSpawning),
-      asPrefix: true);
-    count += Postfix(
+      new[] { typeof(DestroyMode) }, patch,
+      prefix: nameof(OnThingDeSpawning));
+    count += HarmonyPatchHelper.PatchRequired(
       harmony, typeof(TerrainGrid), "DoTerrainChangedEffects",
       new[] {
         typeof(IntVec3),
@@ -103,53 +91,40 @@ public sealed class BeautyCellCacheModule : IPatchModule {
         typeof(TerrainDef),
         typeof(TerrainDef)
       },
-      nameof(OnTerrainChanged));
-    count += Postfix(
+      patch,
+      postfix: nameof(OnTerrainChanged));
+    count += HarmonyPatchHelper.PatchRequired(
       harmony, typeof(TerrainGrid), nameof(TerrainGrid.ResetGrids),
-      Type.EmptyTypes, nameof(OnTerrainReset));
-    count += Postfix(
+      Type.EmptyTypes, patch, postfix: nameof(OnTerrainReset));
+    count += HarmonyPatchHelper.PatchRequired(
       harmony, typeof(RoofGrid), nameof(RoofGrid.SetRoof),
-      new[] { typeof(IntVec3), typeof(RoofDef) }, nameof(OnRoofChanged));
-    count += Postfix(
+      new[] { typeof(IntVec3), typeof(RoofDef) }, patch,
+      postfix: nameof(OnRoofChanged));
+    count += HarmonyPatchHelper.PatchRequired(
       harmony, typeof(RoofGrid), nameof(RoofGrid.RemoveRoofUnsafe),
-      new[] { typeof(int) }, nameof(OnRoofRemovedIndex));
-    count += Postfix(
+      new[] { typeof(int) }, patch, postfix: nameof(OnRoofRemovedIndex));
+    count += HarmonyPatchHelper.PatchRequired(
       harmony, typeof(PollutionGrid), nameof(PollutionGrid.SetPolluted),
-      new[] { typeof(IntVec3), typeof(bool), typeof(bool) },
-      nameof(OnPollutionChanged));
-    count += Postfix(
+      new[] { typeof(IntVec3), typeof(bool), typeof(bool) }, patch,
+      postfix: nameof(OnPollutionChanged));
+    count += HarmonyPatchHelper.PatchRequired(
       harmony, typeof(HaulDestinationManager),
       nameof(HaulDestinationManager.SetCellFor),
-      new[] { typeof(IntVec3), typeof(SlotGroup) }, nameof(OnSlotChanged));
-    count += Postfix(
+      new[] { typeof(IntVec3), typeof(SlotGroup) }, patch,
+      postfix: nameof(OnSlotChanged));
+    count += HarmonyPatchHelper.PatchRequired(
       harmony, typeof(HaulDestinationManager),
       nameof(HaulDestinationManager.ClearCellFor),
-      new[] { typeof(IntVec3), typeof(SlotGroup) }, nameof(OnSlotChanged));
+      new[] { typeof(IntVec3), typeof(SlotGroup) }, patch,
+      postfix: nameof(OnSlotChanged));
 
     _active = true;
     return PatchApplyResult.Succeeded(this, CompatDecision.Active, count);
   }
 
   /// <inheritdoc />
-  public void OnWorldOrMapReset() {
+  public override void OnWorldOrMapReset() {
     Grids.Clear();
-  }
-
-  private static int Postfix(
-    Harmony harmony,
-    Type type,
-    string name,
-    Type[] args,
-    string handler,
-    bool asPrefix = false) {
-    MethodInfo? method = AccessTools.Method(type, name, args);
-    if (method == null) {
-      throw new MissingMethodException(type.FullName, name);
-    }
-    var hm = new HarmonyMethod(typeof(BeautyCellCacheModule), handler);
-    harmony.Patch(
-      method, prefix: asPrefix ? hm : null, postfix: asPrefix ? null : hm);
-    return 1;
   }
 
   private static StampedFloatGrid GetOrCreateGrid(Map map) {

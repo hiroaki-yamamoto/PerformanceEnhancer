@@ -1,6 +1,3 @@
-using System;
-using System.Collections.Generic;
-using System.Threading;
 using HarmonyLib;
 using PerformanceEnhancer.Core.Compat;
 using PerformanceEnhancer.Settings;

@@ -1,6 +1,3 @@
-using System;
-using System.Collections.Generic;
-
 namespace PerformanceEnhancer.Core.Collections;
 
 /// <summary>
@@ -24,21 +21,25 @@ public static class ZeroAllocHelpers {
     Func<T, float> weightSelector,
     Func<float> nextUnitSample,
     out T result) {
+    ArgumentNullException.ThrowIfNull(weightSelector);
+    ArgumentNullException.ThrowIfNull(nextUnitSample);
     if (items == null || items.Count == 0) {
       result = default!;
       return false;
     }
 
     float totalWeight = 0f;
+    int lastPositiveIndex = -1;
     int count = items.Count;
     for (int i = 0; i < count; i++) {
       float w = weightSelector(items[i]);
       if (w > 0f) {
         totalWeight += w;
+        lastPositiveIndex = i;
       }
     }
 
-    if (totalWeight <= 0f) {
+    if (totalWeight <= 0f || lastPositiveIndex < 0) {
       result = default!;
       return false;
     }
@@ -58,7 +59,7 @@ public static class ZeroAllocHelpers {
       }
     }
 
-    result = items[count - 1];
+    result = items[lastPositiveIndex];
     return true;
   }
 }

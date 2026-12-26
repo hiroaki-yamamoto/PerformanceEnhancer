@@ -1,6 +1,3 @@
-using System;
-using System.Collections.Generic;
-using System.Reflection;
 using System.Runtime.CompilerServices;
 using HarmonyLib;
 using PerformanceEnhancer.Core.Caches;
@@ -18,10 +15,11 @@ namespace PerformanceEnhancer.Modules.Tps;
 /// <see cref="ReservationManager"/>'s vanilla reservation list so read
 /// queries execute in O(1) amortized time instead of O(R) linear scans.
 /// </summary>
-public sealed class ReservationIndexModule : IPatchModule {
+public sealed class ReservationIndexModule : PatchModuleBase {
   public const string ModuleId = "OPT-TPS-01";
 
   private sealed class ManagerState {
+    public readonly Lock SyncGate = new();
     public readonly ReservationBucketIndex<ReservationManager.Reservation>
       Index = new();
     public int SyncedCount = -1;
@@ -35,108 +33,73 @@ public sealed class ReservationIndexModule : IPatchModule {
 
   private static AccessTools.FieldRef<ReservationManager, Map>? _mapRef;
 
-  private static bool _active;
+  private static volatile bool _active;
+
+  /// <summary>Initializes the OPT-TPS-01 module descriptor.</summary>
+  public ReservationIndexModule()
+    : base(ModuleId, nameof(OptimizationSettings.EnableReservationIndex)) {
+  }
 
   /// <inheritdoc />
-  public string Id => ModuleId;
-
-  /// <inheritdoc />
-  public string SettingKey =>
-    nameof(OptimizationSettings.EnableReservationIndex);
-
-  /// <inheritdoc />
-  public bool RequiresRestart => true;
-
-  /// <inheritdoc />
-  public bool IsEnabled(OptimizationSettings settings) =>
+  public override bool IsEnabled(OptimizationSettings settings) =>
     settings.EnableReservationIndex;
 
   /// <inheritdoc />
-  public CompatDecision ResolveCompat(
-    MissileGirlState compat,
-    OptimizationSettings settings) => CompatDecision.Active;
-
-  /// <inheritdoc />
-  public PatchApplyResult Apply(
+  public override PatchApplyResult Apply(
     Harmony harmony,
     OptimizationSettings settings) {
     _reservationsRef = AccessTools.FieldRefAccess<ReservationManager,
       List<ReservationManager.Reservation>>("reservations");
     _mapRef = AccessTools.FieldRefAccess<ReservationManager, Map>("map");
 
+    Type target = typeof(ReservationManager);
+    Type patch = typeof(ReservationIndexModule);
     int count = 0;
 
     // Mutation sync hooks
-    count += Patch(
-      harmony,
-      typeof(ReservationManager),
-      nameof(ReservationManager.Reserve),
-      null,
+    count += HarmonyPatchHelper.PatchRequired(
+      harmony, target, nameof(ReservationManager.Reserve), null, patch,
       postfix: nameof(SyncAfterReserve));
-    count += Patch(
-      harmony,
-      typeof(ReservationManager),
-      nameof(ReservationManager.Release),
-      null,
+    count += HarmonyPatchHelper.PatchRequired(
+      harmony, target, nameof(ReservationManager.Release), null, patch,
       postfix: nameof(SyncInvalidate));
-    count += Patch(
-      harmony,
-      typeof(ReservationManager),
-      nameof(ReservationManager.ReleaseAllForTarget),
-      null,
-      postfix: nameof(SyncAfterReleaseTarget));
-    count += Patch(
-      harmony,
-      typeof(ReservationManager),
-      nameof(ReservationManager.ReleaseClaimedBy),
-      null,
-      postfix: nameof(SyncInvalidate));
-    count += Patch(
-      harmony,
-      typeof(ReservationManager),
-      nameof(ReservationManager.ReleaseAllClaimedBy),
-      null,
-      postfix: nameof(SyncInvalidate));
-    count += Patch(
-      harmony,
-      typeof(ReservationManager),
-      nameof(ReservationManager.ExposeData),
-      null,
+    count += HarmonyPatchHelper.PatchRequired(
+      harmony, target, nameof(ReservationManager.ReleaseAllForTarget), null,
+      patch, postfix: nameof(SyncAfterReleaseTarget));
+    count += HarmonyPatchHelper.PatchRequired(
+      harmony, target, nameof(ReservationManager.ReleaseClaimedBy), null,
+      patch, postfix: nameof(SyncInvalidate));
+    count += HarmonyPatchHelper.PatchRequired(
+      harmony, target, nameof(ReservationManager.ReleaseAllClaimedBy), null,
+      patch, postfix: nameof(SyncInvalidate));
+    count += HarmonyPatchHelper.PatchRequired(
+      harmony, target, nameof(ReservationManager.ExposeData), null, patch,
       postfix: nameof(SyncInvalidate));
 
     // O(1) lookup prefixes
-    count += Patch(
-      harmony,
-      typeof(ReservationManager),
-      nameof(ReservationManager.IsReserved),
-      new[] { typeof(LocalTargetInfo) },
+    count += HarmonyPatchHelper.PatchRequired(
+      harmony, target, nameof(ReservationManager.IsReserved),
+      new[] { typeof(LocalTargetInfo) }, patch,
       prefix: nameof(PrefixIsReserved));
-    count += Patch(
-      harmony,
-      typeof(ReservationManager),
-      nameof(ReservationManager.ReserversOf),
-      new[] { typeof(LocalTargetInfo), typeof(HashSet<Pawn>) },
+    count += HarmonyPatchHelper.PatchRequired(
+      harmony, target, nameof(ReservationManager.ReserversOf),
+      new[] { typeof(LocalTargetInfo), typeof(HashSet<Pawn>) }, patch,
       prefix: nameof(PrefixReserversOf));
-    count += Patch(
-      harmony,
-      typeof(ReservationManager),
-      nameof(ReservationManager.IsReservedByAnyoneOf),
-      new[] { typeof(LocalTargetInfo), typeof(Faction) },
+    count += HarmonyPatchHelper.PatchRequired(
+      harmony, target, nameof(ReservationManager.IsReservedByAnyoneOf),
+      new[] { typeof(LocalTargetInfo), typeof(Faction) }, patch,
       prefix: nameof(PrefixIsReservedByAnyoneOf));
-    count += Patch(
-      harmony,
-      typeof(ReservationManager),
-      nameof(ReservationManager.TryGetReserver),
+    count += HarmonyPatchHelper.PatchRequired(
+      harmony, target, nameof(ReservationManager.TryGetReserver),
       new[] {
         typeof(LocalTargetInfo),
         typeof(Faction),
         typeof(Pawn).MakeByRefType()
       },
+      patch,
       prefix: nameof(PrefixTryGetReserver));
-    count += Patch(
-      harmony,
-      typeof(ReservationManager),
-      nameof(ReservationManager.CanReserve),
+    count += HarmonyPatchHelper.PatchRequired(
+      harmony, target, nameof(ReservationManager.CanReserve),
       new[] {
         typeof(Pawn),
         typeof(LocalTargetInfo),
@@ -145,6 +108,7 @@ public sealed class ReservationIndexModule : IPatchModule {
         typeof(ReservationLayerDef),
         typeof(bool)
       },
+      patch,
       prefix: nameof(PrefixCanReserveFastExit));
 
     _active = true;
@@ -152,31 +116,8 @@ public sealed class ReservationIndexModule : IPatchModule {
   }
 
   /// <inheritdoc />
-  public void OnWorldOrMapReset() {
+  public override void OnWorldOrMapReset() {
     States.Clear();
-  }
-
-  private static int Patch(
-    Harmony harmony,
-    Type targetType,
-    string methodName,
-    Type[]? parameters,
-    string? prefix = null,
-    string? postfix = null) {
-    MethodInfo? method = parameters == null
-      ? AccessTools.Method(targetType, methodName)
-      : AccessTools.Method(targetType, methodName, parameters);
-    if (method == null) {
-      throw new MissingMethodException(targetType.FullName, methodName);
-    }
-    var pre = prefix != null
-      ? new HarmonyMethod(typeof(ReservationIndexModule), prefix)
-      : null;
-    var post = postfix != null
-      ? new HarmonyMethod(typeof(ReservationIndexModule), postfix)
-      : null;
-    harmony.Patch(method, prefix: pre, postfix: post);
-    return 1;
   }
 
   private static TargetKey MakeKey(LocalTargetInfo target) {
@@ -193,23 +134,16 @@ public sealed class ReservationIndexModule : IPatchModule {
     LocalTargetInfo target) {
     ManagerState state = States.GetOrCreateValue(manager);
     List<ReservationManager.Reservation> list = _reservationsRef!(manager);
-    int listCount = list.Count;
-    if (state.SyncedCount != listCount) {
-      Rebuild(state, list);
+    if (Volatile.Read(ref state.SyncedCount) != list.Count) {
+      lock (state.SyncGate) {
+        int currentCount = list.Count;
+        if (Volatile.Read(ref state.SyncedCount) != currentCount) {
+          state.Index.Rebuild(list, static r => MakeKey(r.Target));
+          Volatile.Write(ref state.SyncedCount, currentCount);
+        }
+      }
     }
     return state.Index.GetSnapshot(MakeKey(target));
-  }
-
-  private static void Rebuild(
-    ManagerState state,
-    List<ReservationManager.Reservation> list) {
-    state.Index.Clear();
-    int count = list.Count;
-    for (int i = 0; i < count; i++) {
-      ReservationManager.Reservation r = list[i];
-      state.Index.Add(MakeKey(r.Target), r);
-    }
-    state.SyncedCount = count;
   }
 
   private static void SyncAfterReserve(
@@ -220,15 +154,16 @@ public sealed class ReservationIndexModule : IPatchModule {
     }
     ManagerState state = States.GetOrCreateValue(__instance);
     List<ReservationManager.Reservation> list = _reservationsRef!(__instance);
-    if (list.Count > 0) {
-      ReservationManager.Reservation added = list[list.Count - 1];
-      if (state.SyncedCount == list.Count - 1) {
+    lock (state.SyncGate) {
+      int count = list.Count;
+      if (count > 0 && state.SyncedCount == count - 1) {
+        ReservationManager.Reservation added = list[count - 1];
         state.Index.Add(MakeKey(added.Target), added);
-        state.SyncedCount = list.Count;
+        Volatile.Write(ref state.SyncedCount, count);
         return;
       }
+      Volatile.Write(ref state.SyncedCount, -1);
     }
-    state.SyncedCount = -1;
   }
 
   private static void SyncAfterReleaseTarget(
@@ -237,9 +172,17 @@ public sealed class ReservationIndexModule : IPatchModule {
     if (!_active || t == null) {
       return;
     }
-    ManagerState state = States.GetOrCreateValue(__instance);
-    state.Index.RemoveAllForTarget(TargetKey.ForThing(t.thingIDNumber));
-    state.SyncedCount = _reservationsRef!(__instance).Count;
+    if (!States.TryGetValue(__instance, out ManagerState? state)) {
+      return;
+    }
+    lock (state.SyncGate) {
+      if (state.SyncedCount < 0) {
+        return;
+      }
+      state.Index.RemoveAllForTarget(TargetKey.ForThing(t.thingIDNumber));
+      Volatile.Write(
+        ref state.SyncedCount, _reservationsRef!(__instance).Count);
+    }
   }
 
   private static void SyncInvalidate(ReservationManager __instance) {
@@ -247,7 +190,7 @@ public sealed class ReservationIndexModule : IPatchModule {
       return;
     }
     if (States.TryGetValue(__instance, out ManagerState? state)) {
-      state.SyncedCount = -1;
+      Volatile.Write(ref state.SyncedCount, -1);
     }
   }
 

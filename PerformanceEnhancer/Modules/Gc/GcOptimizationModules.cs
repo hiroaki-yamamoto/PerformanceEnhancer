@@ -1,10 +1,5 @@
-using System;
 using System.Collections.Concurrent;
-using System.Collections.Generic;
-using System.IO;
-using System.Reflection;
 using System.Text;
-using System.Threading;
 using HarmonyLib;
 using PerformanceEnhancer.Core.Caches;
 using PerformanceEnhancer.Core.Compat;
@@ -19,30 +14,22 @@ namespace PerformanceEnhancer.Modules.Gc;
 /// OPT-GC-01: Provides allocation-free generic collection helpers (in
 /// <c>Core.Collections.ZeroAllocHelpers</c>) preserving exact RNG call order.
 /// </summary>
-public sealed class ZeroAllocCollectionHelpersModule : IPatchModule {
+public sealed class ZeroAllocCollectionHelpersModule : PatchModuleBase {
   public const string ModuleId = "OPT-GC-01";
 
-  /// <inheritdoc />
-  public string Id => ModuleId;
+  /// <summary>Initializes the OPT-GC-01 module descriptor.</summary>
+  public ZeroAllocCollectionHelpersModule()
+    : base(
+      ModuleId,
+      nameof(OptimizationSettings.EnableZeroAllocCollectionHelpers)) {
+  }
 
   /// <inheritdoc />
-  public string SettingKey =>
-    nameof(OptimizationSettings.EnableZeroAllocCollectionHelpers);
-
-  /// <inheritdoc />
-  public bool RequiresRestart => true;
-
-  /// <inheritdoc />
-  public bool IsEnabled(OptimizationSettings settings) =>
+  public override bool IsEnabled(OptimizationSettings settings) =>
     settings.EnableZeroAllocCollectionHelpers;
 
   /// <inheritdoc />
-  public CompatDecision ResolveCompat(
-    MissileGirlState compat,
-    OptimizationSettings settings) => CompatDecision.Active;
-
-  /// <inheritdoc />
-  public PatchApplyResult Apply(
+  public override PatchApplyResult Apply(
     Harmony harmony,
     OptimizationSettings settings) {
     _ = harmony;
@@ -53,10 +40,6 @@ public sealed class ZeroAllocCollectionHelpersModule : IPatchModule {
         "Core helpers active; awaiting caller transpiler sites."),
       0);
   }
-
-  /// <inheritdoc />
-  public void OnWorldOrMapReset() {
-  }
 }
 
 /// <summary>
@@ -64,7 +47,7 @@ public sealed class ZeroAllocCollectionHelpersModule : IPatchModule {
 /// <see cref="GenRadial.RadialPattern"/> eliminating iterator state-machine
 /// allocations on hot radial loops.
 /// </summary>
-public sealed class ZeroAllocRadialModule : IPatchModule {
+public sealed class ZeroAllocRadialModule : PatchModuleBase {
   public const string ModuleId = "OPT-GC-02";
 
   /// <summary>
@@ -100,27 +83,17 @@ public sealed class ZeroAllocRadialModule : IPatchModule {
     public readonly RadialCellsEnumerator GetEnumerator() => this;
   }
 
-  /// <inheritdoc />
-  public string Id => ModuleId;
+  /// <summary>Initializes the OPT-GC-02 module descriptor.</summary>
+  public ZeroAllocRadialModule()
+    : base(ModuleId, nameof(OptimizationSettings.EnableZeroAllocRadial)) {
+  }
 
   /// <inheritdoc />
-  public string SettingKey =>
-    nameof(OptimizationSettings.EnableZeroAllocRadial);
-
-  /// <inheritdoc />
-  public bool RequiresRestart => true;
-
-  /// <inheritdoc />
-  public bool IsEnabled(OptimizationSettings settings) =>
+  public override bool IsEnabled(OptimizationSettings settings) =>
     settings.EnableZeroAllocRadial;
 
   /// <inheritdoc />
-  public CompatDecision ResolveCompat(
-    MissileGirlState compat,
-    OptimizationSettings settings) => CompatDecision.Active;
-
-  /// <inheritdoc />
-  public PatchApplyResult Apply(
+  public override PatchApplyResult Apply(
     Harmony harmony,
     OptimizationSettings settings) {
     _ = harmony;
@@ -131,10 +104,6 @@ public sealed class ZeroAllocRadialModule : IPatchModule {
         "Struct enumerator ready for hot-loop callers."),
       0);
   }
-
-  /// <inheritdoc />
-  public void OnWorldOrMapReset() {
-  }
 }
 
 /// <summary>
@@ -143,7 +112,7 @@ public sealed class ZeroAllocRadialModule : IPatchModule {
 /// caches <see cref="GenTypes"/> mixed-assembly generic type lookups
 /// permanently per session to avoid repeated Regex scans.
 /// </summary>
-public sealed class TextAndGrammarCacheModule : IPatchModule {
+public sealed class TextAndGrammarCacheModule : PatchModuleBase {
   public const string ModuleId = "OPT-GC-03";
 
   private static readonly BoundedLruCache<string, string> ResolveCache =
@@ -152,80 +121,59 @@ public sealed class TextAndGrammarCacheModule : IPatchModule {
   private static readonly ConcurrentDictionary<string, Type?>
     GenericTypeCache = new(StringComparer.Ordinal);
 
-  private static bool _active;
+  private static volatile bool _active;
+
+  /// <summary>Initializes the OPT-GC-03 module descriptor.</summary>
+  public TextAndGrammarCacheModule()
+    : base(
+      ModuleId,
+      nameof(OptimizationSettings.EnableTextAndGrammarCache)) {
+  }
 
   /// <inheritdoc />
-  public string Id => ModuleId;
-
-  /// <inheritdoc />
-  public string SettingKey =>
-    nameof(OptimizationSettings.EnableTextAndGrammarCache);
-
-  /// <inheritdoc />
-  public bool RequiresRestart => true;
-
-  /// <inheritdoc />
-  public bool IsEnabled(OptimizationSettings settings) =>
+  public override bool IsEnabled(OptimizationSettings settings) =>
     settings.EnableTextAndGrammarCache;
 
   /// <inheritdoc />
-  public CompatDecision ResolveCompat(
-    MissileGirlState compat,
-    OptimizationSettings settings) => CompatDecision.Active;
-
-  /// <inheritdoc />
-  public PatchApplyResult Apply(
+  public override PatchApplyResult Apply(
     Harmony harmony,
     OptimizationSettings settings) {
+    Type patchType = typeof(TextAndGrammarCacheModule);
     int count = 0;
 
-    MethodInfo resolve = AccessTools.Method(
+    count += HarmonyPatchHelper.PatchRequired(
+      harmony,
       typeof(ColoredText),
       nameof(ColoredText.Resolve),
-      new[] { typeof(TaggedString) })
-      ?? throw new MissingMethodException(
-        nameof(ColoredText), nameof(ColoredText.Resolve));
+      new[] { typeof(TaggedString) },
+      patchType,
+      prefix: nameof(PrefixResolve),
+      postfix: nameof(PostfixResolve),
+      finalizer: nameof(FinalizerResolve));
 
-    harmony.Patch(
-      resolve,
-      prefix: new HarmonyMethod(
-        typeof(TextAndGrammarCacheModule), nameof(PrefixResolve)),
-      postfix: new HarmonyMethod(
-        typeof(TextAndGrammarCacheModule), nameof(PostfixResolve)),
-      finalizer: new HarmonyMethod(
-        typeof(TextAndGrammarCacheModule), nameof(FinalizerResolve)));
-    count++;
+    count += HarmonyPatchHelper.PatchRequired(
+      harmony,
+      typeof(ColoredText),
+      nameof(ColoredText.ClearCache),
+      Type.EmptyTypes,
+      patchType,
+      postfix: nameof(OnClearCache));
 
-    MethodInfo clearCache = AccessTools.Method(
-      typeof(ColoredText), nameof(ColoredText.ClearCache), Type.EmptyTypes)
-      ?? throw new MissingMethodException(
-        nameof(ColoredText), nameof(ColoredText.ClearCache));
-    harmony.Patch(
-      clearCache,
-      postfix: new HarmonyMethod(
-        typeof(TextAndGrammarCacheModule), nameof(OnClearCache)));
-    count++;
-
-    MethodInfo? mixedGeneric = AccessTools.Method(
+    count += HarmonyPatchHelper.PatchOptional(
+      harmony,
       typeof(GenTypes),
       "TryGetMixedAssemblyGenericType",
-      new[] { typeof(string), typeof(Type).MakeByRefType() });
-    if (mixedGeneric != null) {
-      harmony.Patch(
-        mixedGeneric,
-        prefix: new HarmonyMethod(
-          typeof(TextAndGrammarCacheModule), nameof(PrefixMixedGeneric)),
-        postfix: new HarmonyMethod(
-          typeof(TextAndGrammarCacheModule), nameof(PostfixMixedGeneric)));
-      count++;
-    }
+      new[] { typeof(string), typeof(Type).MakeByRefType() },
+      patchType,
+      prefix: nameof(PrefixMixedGeneric),
+      postfix: nameof(PostfixMixedGeneric));
 
     _active = true;
     return PatchApplyResult.Succeeded(this, CompatDecision.Active, count);
   }
 
   /// <inheritdoc />
-  public void OnWorldOrMapReset() {
+  public override void OnWorldOrMapReset() {
     ResolveCache.Clear();
   }
 
@@ -316,33 +264,26 @@ public sealed class TextAndGrammarCacheModule : IPatchModule {
 /// manifest over active mod XML load metadata. Automatically yields to
 /// Missile Girl's Gagarin module when detected.
 /// </summary>
-public sealed class XmlLoadCacheModule : IPatchModule {
+public sealed class XmlLoadCacheModule : PatchModuleBase {
   public const string ModuleId = "OPT-GC-04";
   private const string FormatVersion = "PE-XML-MANIFEST-V1";
 
-  private static string _lastStatus = "Not yet evaluated";
+  /// <summary>Initializes the OPT-GC-04 module descriptor.</summary>
+  public XmlLoadCacheModule()
+    : base(ModuleId, nameof(OptimizationSettings.EnableXmlLoadCache)) {
+  }
 
   /// <inheritdoc />
-  public string Id => ModuleId;
-
-  /// <inheritdoc />
-  public string SettingKey =>
-    nameof(OptimizationSettings.EnableXmlLoadCache);
-
-  /// <inheritdoc />
-  public bool RequiresRestart => true;
-
-  /// <inheritdoc />
-  public bool IsEnabled(OptimizationSettings settings) =>
+  public override bool IsEnabled(OptimizationSettings settings) =>
     settings.EnableXmlLoadCache;
 
   /// <inheritdoc />
-  public CompatDecision ResolveCompat(
+  public override CompatDecision ResolveCompat(
     MissileGirlState compat,
     OptimizationSettings settings) => compat.ResolveGagarin();
 
   /// <inheritdoc />
-  public PatchApplyResult Apply(
+  public override PatchApplyResult Apply(
     Harmony harmony,
     OptimizationSettings settings) {
     _ = harmony;
@@ -350,6 +291,7 @@ public sealed class XmlLoadCacheModule : IPatchModule {
       GenFilePaths.ConfigFolderPath,
       "PerformanceEnhancer_XmlManifest.sha256");
 
+    string status;
     try {
       string digest = ComputeActiveModManifestDigest();
       string? existing = File.Exists(manifestPath)
@@ -357,24 +299,20 @@ public sealed class XmlLoadCacheModule : IPatchModule {
         : null;
 
       if (string.Equals(existing, digest, StringComparison.Ordinal)) {
-        _lastStatus = $"Manifest match ({digest[..8]}).";
+        status = $"Manifest match ({digest[..8]}).";
       } else {
         XmlCacheManifest.WriteAtomic(
           manifestPath, Encoding.UTF8.GetBytes(digest));
-        _lastStatus = $"Manifest updated ({digest[..8]}).";
+        status = $"Manifest updated ({digest[..8]}).";
       }
     } catch (Exception ex) {
-      _lastStatus = $"Manifest skipped: {ex.Message}";
+      status = $"Manifest skipped: {ex.Message}";
     }
 
     return PatchApplyResult.Succeeded(
       this,
-      new CompatDecision(CompatStatus.Active, _lastStatus),
+      new CompatDecision(CompatStatus.Active, status),
       0);
-  }
-
-  /// <inheritdoc />
-  public void OnWorldOrMapReset() {
   }
 
   private static string ComputeActiveModManifestDigest() {

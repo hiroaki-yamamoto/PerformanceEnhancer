@@ -1,4 +1,3 @@
-using System.Threading.Tasks;
 using PerformanceEnhancer.Core.Caches;
 using Xunit;
 

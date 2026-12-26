@@ -1,6 +1,3 @@
-using System;
-using System.Reflection;
-using System.Threading;
 using HarmonyLib;
 using PerformanceEnhancer.Core.Compat;
 using PerformanceEnhancer.Core.Diagnostics;
@@ -16,56 +13,50 @@ namespace PerformanceEnhancer.Modules.Tps;
 /// run at the live user-configured tick interval (no restart required).
 /// Cooperates with Missile Girl Proton by default unless overridden.
 /// </summary>
-public sealed class AlertThrottlingModule : IPatchModule {
+public sealed class AlertThrottlingModule : PatchModuleBase {
   public const string ModuleId = "OPT-TPS-11";
 
   private static int _lastUpdateTick = -1;
   private static int _lastMapIndex = -999;
 
-  /// <inheritdoc />
-  public string Id => ModuleId;
+  /// <summary>Initializes the OPT-TPS-11 module descriptor.</summary>
+  public AlertThrottlingModule()
+    : base(
+      ModuleId,
+      nameof(OptimizationSettings.EnableAlertThrottling),
+      requiresRestart: false) {
+  }
 
   /// <inheritdoc />
-  public string SettingKey =>
-    nameof(OptimizationSettings.EnableAlertThrottling);
-
-  /// <inheritdoc />
-  public bool RequiresRestart => false;
-
-  /// <inheritdoc />
-  public bool IsEnabled(OptimizationSettings settings) =>
+  public override bool IsEnabled(OptimizationSettings settings) =>
     settings.EnableAlertThrottling;
 
   /// <inheritdoc />
-  public CompatDecision ResolveCompat(
+  public override CompatDecision ResolveCompat(
     MissileGirlState compat,
     OptimizationSettings settings) =>
     compat.ResolveProton(settings.PreferPeAlertThrottlingOverMg);
 
   /// <inheritdoc />
-  public PatchApplyResult Apply(
+  public override PatchApplyResult Apply(
     Harmony harmony,
     OptimizationSettings settings) {
-    MethodInfo update = AccessTools.Method(
+    int count = HarmonyPatchHelper.PatchRequired(
+      harmony,
       typeof(AlertsReadout),
       nameof(AlertsReadout.AlertsReadoutUpdate),
-      Type.EmptyTypes)
-      ?? throw new MissingMethodException(
-        nameof(AlertsReadout), nameof(AlertsReadout.AlertsReadoutUpdate));
-
-    harmony.Patch(
-      update,
-      prefix: new HarmonyMethod(
-        typeof(AlertThrottlingModule), nameof(PrefixAlertsUpdate)));
+      Type.EmptyTypes,
+      typeof(AlertThrottlingModule),
+      prefix: nameof(PrefixAlertsUpdate));
 
     return PatchApplyResult.Succeeded(
       this,
       ResolveCompat(Compat.MissileGirlCompat.Current, settings),
-      1);
+      count);
   }
 
   /// <inheritdoc />
-  public void OnWorldOrMapReset() {
+  public override void OnWorldOrMapReset() {
     Volatile.Write(ref _lastUpdateTick, -1);
     Volatile.Write(ref _lastMapIndex, -999);
   }

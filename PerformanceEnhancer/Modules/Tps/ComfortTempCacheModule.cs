@@ -1,6 +1,3 @@
-using System;
-using System.Reflection;
-using System.Threading;
 using HarmonyLib;
 using PerformanceEnhancer.Core.Caches;
 using PerformanceEnhancer.Core.Compat;
@@ -19,7 +16,7 @@ namespace PerformanceEnhancer.Modules.Tps;
 /// dictionary clears or heap allocations. Supersedes Missile Girl's static
 /// temperature cache.
 /// </summary>
-public sealed class ComfortTempCacheModule : IPatchModule {
+public sealed class ComfortTempCacheModule : PatchModuleBase {
   public const string ModuleId = "OPT-TPS-08";
 
   private readonly record struct LookupState(
@@ -32,101 +29,85 @@ public sealed class ComfortTempCacheModule : IPatchModule {
     new(shardCount: 16, totalCapacity: 2048);
 
   private static int _version = 1;
-  private static bool _active;
+  private static volatile bool _active;
+
+  /// <summary>Initializes the OPT-TPS-08 module descriptor.</summary>
+  public ComfortTempCacheModule()
+    : base(ModuleId, nameof(OptimizationSettings.EnableComfortTempCache)) {
+  }
 
   /// <inheritdoc />
-  public string Id => ModuleId;
-
-  /// <inheritdoc />
-  public string SettingKey =>
-    nameof(OptimizationSettings.EnableComfortTempCache);
-
-  /// <inheritdoc />
-  public bool RequiresRestart => true;
-
-  /// <inheritdoc />
-  public bool IsEnabled(OptimizationSettings settings) =>
+  public override bool IsEnabled(OptimizationSettings settings) =>
     settings.EnableComfortTempCache;
 
   /// <inheritdoc />
-  public CompatDecision ResolveCompat(
+  public override CompatDecision ResolveCompat(
     MissileGirlState compat,
     OptimizationSettings settings) =>
     compat.ResolveSupersede(compat.TempPatchActive, "temp cache");
 
   /// <inheritdoc />
-  public PatchApplyResult Apply(
+  public override PatchApplyResult Apply(
     Harmony harmony,
     OptimizationSettings settings) {
+    Type patch = typeof(ComfortTempCacheModule);
     int count = 0;
 
-    MethodInfo comfyPawn = AccessTools.Method(
+    count += HarmonyPatchHelper.PatchRequired(
+      harmony,
       typeof(GenTemperature),
       nameof(GenTemperature.ComfortableTemperatureRange),
-      new[] { typeof(Pawn) })
-      ?? throw new MissingMethodException(
-        nameof(GenTemperature),
-        nameof(GenTemperature.ComfortableTemperatureRange));
+      new[] { typeof(Pawn) },
+      patch,
+      prefix: nameof(PrefixComfortableRange),
+      postfix: nameof(PostfixComfortableRange));
 
-    harmony.Patch(
-      comfyPawn,
-      prefix: new HarmonyMethod(
-        typeof(ComfortTempCacheModule), nameof(PrefixComfortableRange)),
-      postfix: new HarmonyMethod(
-        typeof(ComfortTempCacheModule), nameof(PostfixComfortableRange)));
-    count++;
-
-    count += PatchInvalidate(
+    count += HarmonyPatchHelper.PatchRequired(
       harmony, typeof(Pawn_ApparelTracker),
       nameof(Pawn_ApparelTracker.Notify_ApparelChanged),
-      Type.EmptyTypes);
-    count += PatchInvalidate(
+      Type.EmptyTypes, patch, postfix: nameof(Invalidate));
+    count += HarmonyPatchHelper.PatchRequired(
+      harmony, typeof(Pawn_EquipmentTracker),
+      nameof(Pawn_EquipmentTracker.Notify_EquipmentAdded),
+      new[] { typeof(ThingWithComps) }, patch, postfix: nameof(Invalidate));
+    count += HarmonyPatchHelper.PatchRequired(
+      harmony, typeof(Pawn_EquipmentTracker),
+      nameof(Pawn_EquipmentTracker.Notify_EquipmentRemoved),
+      new[] { typeof(ThingWithComps) }, patch, postfix: nameof(Invalidate));
+    count += HarmonyPatchHelper.PatchRequired(
       harmony, typeof(Pawn_HealthTracker),
       nameof(Pawn_HealthTracker.Notify_HediffChanged),
-      new[] { typeof(Hediff) });
-    count += PatchInvalidate(
+      new[] { typeof(Hediff) }, patch, postfix: nameof(Invalidate));
+    count += HarmonyPatchHelper.PatchRequired(
       harmony, typeof(Pawn_GeneTracker),
       nameof(Pawn_GeneTracker.AddGene),
-      new[] { typeof(GeneDef), typeof(bool) });
-    count += PatchInvalidate(
+      new[] { typeof(GeneDef), typeof(bool) }, patch,
+      postfix: nameof(Invalidate));
+    count += HarmonyPatchHelper.PatchRequired(
       harmony, typeof(Pawn_GeneTracker),
       nameof(Pawn_GeneTracker.RemoveGene),
-      new[] { typeof(Gene) });
-    count += PatchInvalidate(
+      new[] { typeof(Gene) }, patch, postfix: nameof(Invalidate));
+    count += HarmonyPatchHelper.PatchRequired(
       harmony, typeof(Pawn_GeneTracker),
       nameof(Pawn_GeneTracker.ClearXenogenes),
-      Type.EmptyTypes);
-    count += PatchInvalidate(
+      Type.EmptyTypes, patch, postfix: nameof(Invalidate));
+    count += HarmonyPatchHelper.PatchRequired(
       harmony, typeof(TraitSet), nameof(TraitSet.GainTrait),
-      new[] { typeof(Trait), typeof(bool) });
-    count += PatchInvalidate(
+      new[] { typeof(Trait), typeof(bool) }, patch,
+      postfix: nameof(Invalidate));
+    count += HarmonyPatchHelper.PatchRequired(
       harmony, typeof(TraitSet), nameof(TraitSet.RemoveTrait),
-      new[] { typeof(Trait), typeof(bool) });
+      new[] { typeof(Trait), typeof(bool) }, patch,
+      postfix: nameof(Invalidate));
 
     _active = true;
     return PatchApplyResult.Succeeded(this, CompatDecision.Active, count);
   }
 
   /// <inheritdoc />
-  public void OnWorldOrMapReset() {
+  public override void OnWorldOrMapReset() {
     Interlocked.Increment(ref _version);
     Cache.Clear();
-  }
-
-  private static int PatchInvalidate(
-    Harmony harmony,
-    Type type,
-    string name,
-    Type[] args) {
-    MethodInfo? method = AccessTools.Method(type, name, args);
-    if (method == null) {
-      throw new MissingMethodException(type.FullName, name);
-    }
-    harmony.Patch(
-      method,
-      postfix: new HarmonyMethod(
-        typeof(ComfortTempCacheModule), nameof(Invalidate)));
-    return 1;
   }
 
   private static void Invalidate() {

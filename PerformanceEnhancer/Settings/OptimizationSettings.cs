@@ -1,4 +1,3 @@
-using System;
 using PerformanceEnhancer.Core.Settings;
 using Verse;
 

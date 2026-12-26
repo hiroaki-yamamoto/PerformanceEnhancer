@@ -1,6 +1,3 @@
-using System;
-using System.Threading;
-
 namespace PerformanceEnhancer.Core.Caches;
 
 /// <summary>

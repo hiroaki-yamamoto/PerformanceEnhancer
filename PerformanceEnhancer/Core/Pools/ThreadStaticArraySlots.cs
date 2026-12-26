@@ -1,5 +1,3 @@
-using System;
-
 namespace PerformanceEnhancer.Core.Pools;
 
 /// <summary>

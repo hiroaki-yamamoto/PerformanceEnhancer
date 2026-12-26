@@ -1,5 +1,3 @@
-using System;
-using System.Reflection;
 using System.Runtime.CompilerServices;
 using HarmonyLib;
 using PerformanceEnhancer.Core.Caches;
@@ -18,7 +16,7 @@ namespace PerformanceEnhancer.Modules.Tps;
 /// storage searches so items with no valid destination exit in O(1) until
 /// storage contents, priorities, zones, or reservations change.
 /// </summary>
-public sealed class HaulStorageCacheModule : IPatchModule {
+public sealed class HaulStorageCacheModule : PatchModuleBase {
   public const string ModuleId = "OPT-TPS-06";
 
   private readonly record struct SearchState(
@@ -33,35 +31,31 @@ public sealed class HaulStorageCacheModule : IPatchModule {
     MapCaches = new();
 
   private static AccessTools.FieldRef<ReservationManager, Map>? _resMapRef;
-  private static bool _active;
+  private static AccessTools.FieldRef<HaulDestinationManager, Map>?
+    _haulMapRef;
+  private static volatile bool _active;
+
+  /// <summary>Initializes the OPT-TPS-06 module descriptor.</summary>
+  public HaulStorageCacheModule()
+    : base(ModuleId, nameof(OptimizationSettings.EnableHaulStorageCache)) {
+  }
 
   /// <inheritdoc />
-  public string Id => ModuleId;
-
-  /// <inheritdoc />
-  public string SettingKey =>
-    nameof(OptimizationSettings.EnableHaulStorageCache);
-
-  /// <inheritdoc />
-  public bool RequiresRestart => true;
-
-  /// <inheritdoc />
-  public bool IsEnabled(OptimizationSettings settings) =>
+  public override bool IsEnabled(OptimizationSettings settings) =>
     settings.EnableHaulStorageCache;
 
   /// <inheritdoc />
-  public CompatDecision ResolveCompat(
-    MissileGirlState compat,
-    OptimizationSettings settings) => CompatDecision.Active;
-
-  /// <inheritdoc />
-  public PatchApplyResult Apply(
+  public override PatchApplyResult Apply(
     Harmony harmony,
     OptimizationSettings settings) {
     _resMapRef = AccessTools.FieldRefAccess<ReservationManager, Map>("map");
+    _haulMapRef = AccessTools.FieldRefAccess<HaulDestinationManager, Map>(
+      "map");
+    Type patch = typeof(HaulStorageCacheModule);
     int count = 0;
 
-    MethodInfo tryFindCell = AccessTools.Method(
+    count += HarmonyPatchHelper.PatchRequired(
+      harmony,
       typeof(StoreUtility),
       nameof(StoreUtility.TryFindBestBetterStoreCellFor),
       new[] {
@@ -72,128 +66,77 @@ public sealed class HaulStorageCacheModule : IPatchModule {
         typeof(Faction),
         typeof(IntVec3).MakeByRefType(),
         typeof(bool)
-      })
-      ?? throw new MissingMethodException(
-        nameof(StoreUtility),
-        nameof(StoreUtility.TryFindBestBetterStoreCellFor));
+      },
+      patch,
+      prefix: nameof(PrefixTryFindCell),
+      postfix: nameof(PostfixTryFindCell));
 
-    harmony.Patch(
-      tryFindCell,
-      prefix: new HarmonyMethod(
-        typeof(HaulStorageCacheModule), nameof(PrefixTryFindCell)),
-      postfix: new HarmonyMethod(
-        typeof(HaulStorageCacheModule), nameof(PostfixTryFindCell)));
-    count++;
-
-    count += InvalidatePostfix(
-      harmony, typeof(HaulDestinationManager),
-      nameof(HaulDestinationManager.AddHaulDestination),
-      new[] { typeof(IHaulDestination) });
-    count += InvalidatePostfix(
-      harmony, typeof(HaulDestinationManager),
-      nameof(HaulDestinationManager.RemoveHaulDestination),
-      new[] { typeof(IHaulDestination) });
-    count += InvalidatePostfix(
-      harmony, typeof(HaulDestinationManager),
+    Type hdm = typeof(HaulDestinationManager);
+    count += HarmonyPatchHelper.PatchRequired(
+      harmony, hdm, nameof(HaulDestinationManager.AddHaulDestination),
+      new[] { typeof(IHaulDestination) }, patch,
+      postfix: nameof(InvalidateHaulMap));
+    count += HarmonyPatchHelper.PatchRequired(
+      harmony, hdm, nameof(HaulDestinationManager.RemoveHaulDestination),
+      new[] { typeof(IHaulDestination) }, patch,
+      postfix: nameof(InvalidateHaulMap));
+    count += HarmonyPatchHelper.PatchRequired(
+      harmony, hdm,
       nameof(HaulDestinationManager.Notify_HaulDestinationChangedPriority),
-      Type.EmptyTypes);
-    count += InvalidatePostfix(
-      harmony, typeof(HaulDestinationManager),
-      nameof(HaulDestinationManager.SetCellFor),
-      new[] { typeof(IntVec3), typeof(SlotGroup) });
-    count += InvalidatePostfix(
-      harmony, typeof(HaulDestinationManager),
-      nameof(HaulDestinationManager.ClearCellFor),
-      new[] { typeof(IntVec3), typeof(SlotGroup) });
+      Type.EmptyTypes, patch, postfix: nameof(InvalidateHaulMap));
+    count += HarmonyPatchHelper.PatchRequired(
+      harmony, hdm, nameof(HaulDestinationManager.SetCellFor),
+      new[] { typeof(IntVec3), typeof(SlotGroup) }, patch,
+      postfix: nameof(InvalidateHaulMap));
+    count += HarmonyPatchHelper.PatchRequired(
+      harmony, hdm, nameof(HaulDestinationManager.ClearCellFor),
+      new[] { typeof(IntVec3), typeof(SlotGroup) }, patch,
+      postfix: nameof(InvalidateHaulMap));
 
-    count += InvalidateAllPostfix(
-      harmony, typeof(StorageSettings), "set_Priority",
-      new[] { typeof(StoragePriority) });
-    count += InvalidateAllPostfix(
-      harmony, typeof(StorageSettings), nameof(StorageSettings.CopyFrom),
-      new[] { typeof(StorageSettings) });
-    count += InvalidateAllPostfix(
-      harmony, typeof(StorageSettings), nameof(StorageSettings.SetFromPreset),
-      new[] { typeof(StorageSettingsPreset) });
+    Type storage = typeof(StorageSettings);
+    count += HarmonyPatchHelper.PatchRequired(
+      harmony, storage, "set_Priority",
+      new[] { typeof(StoragePriority) }, patch,
+      postfix: nameof(InvalidateAllMaps));
+    count += HarmonyPatchHelper.PatchRequired(
+      harmony, storage, nameof(StorageSettings.CopyFrom),
+      new[] { typeof(StorageSettings) }, patch,
+      postfix: nameof(InvalidateAllMaps));
+    count += HarmonyPatchHelper.PatchRequired(
+      harmony, storage, nameof(StorageSettings.SetFromPreset),
+      new[] { typeof(StorageSettingsPreset) }, patch,
+      postfix: nameof(InvalidateAllMaps));
 
-    count += InvalidateResPostfix(
-      harmony, nameof(ReservationManager.Release),
-      new[] { typeof(LocalTargetInfo), typeof(Pawn), typeof(Job) });
-    count += InvalidateResPostfix(
-      harmony, nameof(ReservationManager.ReleaseAllForTarget),
-      new[] { typeof(Thing) });
-    count += InvalidateResPostfix(
-      harmony, nameof(ReservationManager.ReleaseClaimedBy),
-      new[] { typeof(Pawn), typeof(Job) });
-    count += InvalidateResPostfix(
-      harmony, nameof(ReservationManager.ReleaseAllClaimedBy),
-      new[] { typeof(Pawn) });
+    Type res = typeof(ReservationManager);
+    count += HarmonyPatchHelper.PatchRequired(
+      harmony, res, nameof(ReservationManager.Release),
+      new[] { typeof(LocalTargetInfo), typeof(Pawn), typeof(Job) }, patch,
+      postfix: nameof(InvalidateReservationMap));
+    count += HarmonyPatchHelper.PatchRequired(
+      harmony, res, nameof(ReservationManager.ReleaseAllForTarget),
+      new[] { typeof(Thing) }, patch,
+      postfix: nameof(InvalidateReservationMap));
+    count += HarmonyPatchHelper.PatchRequired(
+      harmony, res, nameof(ReservationManager.ReleaseClaimedBy),
+      new[] { typeof(Pawn), typeof(Job) }, patch,
+      postfix: nameof(InvalidateReservationMap));
+    count += HarmonyPatchHelper.PatchRequired(
+      harmony, res, nameof(ReservationManager.ReleaseAllClaimedBy),
+      new[] { typeof(Pawn) }, patch,
+      postfix: nameof(InvalidateReservationMap));
 
-    MethodInfo despawn = AccessTools.Method(
-      typeof(Thing), nameof(Thing.DeSpawn), new[] { typeof(DestroyMode) })
-      ?? throw new MissingMethodException(
-        nameof(Thing), nameof(Thing.DeSpawn));
-    harmony.Patch(
-      despawn,
-      prefix: new HarmonyMethod(
-        typeof(HaulStorageCacheModule), nameof(OnThingDeSpawning)));
-    count++;
+    count += HarmonyPatchHelper.PatchRequired(
+      harmony, typeof(Thing), nameof(Thing.DeSpawn),
+      new[] { typeof(DestroyMode) }, patch,
+      prefix: nameof(OnThingDeSpawning));
 
     _active = true;
     return PatchApplyResult.Succeeded(this, CompatDecision.Active, count);
   }
 
   /// <inheritdoc />
-  public void OnWorldOrMapReset() {
+  public override void OnWorldOrMapReset() {
     MapCaches.Clear();
-  }
-
-  private static int InvalidatePostfix(
-    Harmony harmony,
-    Type type,
-    string name,
-    Type[] args) {
-    MethodInfo? method = AccessTools.Method(type, name, args);
-    if (method == null) {
-      throw new MissingMethodException(type.FullName, name);
-    }
-    harmony.Patch(
-      method,
-      postfix: new HarmonyMethod(
-        typeof(HaulStorageCacheModule), nameof(InvalidateAllMaps)));
-    return 1;
-  }
-
-  private static int InvalidateAllPostfix(
-    Harmony harmony,
-    Type type,
-    string name,
-    Type[] args) {
-    MethodInfo? method = AccessTools.Method(type, name, args);
-    if (method == null) {
-      throw new MissingMethodException(type.FullName, name);
-    }
-    harmony.Patch(
-      method,
-      postfix: new HarmonyMethod(
-        typeof(HaulStorageCacheModule), nameof(InvalidateAllMaps)));
-    return 1;
-  }
-
-  private static int InvalidateResPostfix(
-    Harmony harmony,
-    string name,
-    Type[] args) {
-    MethodInfo? method = AccessTools.Method(
-      typeof(ReservationManager), name, args);
-    if (method == null) {
-      throw new MissingMethodException(nameof(ReservationManager), name);
-    }
-    harmony.Patch(
-      method,
-      postfix: new HarmonyMethod(
-        typeof(HaulStorageCacheModule), nameof(InvalidateReservationMap)));
-    return 1;
   }
 
   private static bool PrefixTryFindCell(
@@ -247,21 +190,36 @@ public sealed class HaulStorageCacheModule : IPatchModule {
   }
 
   private static void OnThingDeSpawning(Thing __instance) {
-    if (!_active || __instance == null) {
+    if (!_active || __instance?.def == null) {
       return;
     }
-    Map? map = __instance.Map;
-    if (map != null &&
-        MapCaches.TryGetValue(map, out VersionedNegativeCache? cache)) {
-      cache.InvalidateAll();
+    ThingCategory category = __instance.def.category;
+    if (category == ThingCategory.Mote ||
+        category == ThingCategory.Projectile ||
+        category == ThingCategory.Filth ||
+        category == ThingCategory.Gas ||
+        category == ThingCategory.Ethereal ||
+        category == ThingCategory.Pawn) {
+      return;
     }
+    InvalidateMap(__instance.Map);
+  }
+
+  private static void InvalidateHaulMap(HaulDestinationManager __instance) {
+    if (!_active) {
+      return;
+    }
+    InvalidateMap(_haulMapRef!(__instance));
   }
 
   private static void InvalidateReservationMap(ReservationManager __instance) {
     if (!_active) {
       return;
     }
-    Map? map = _resMapRef!(__instance);
+    InvalidateMap(_resMapRef!(__instance));
+  }
+
+  private static void InvalidateMap(Map? map) {
     if (map != null &&
         MapCaches.TryGetValue(map, out VersionedNegativeCache? cache)) {
       cache.InvalidateAll();
@@ -272,7 +230,7 @@ public sealed class HaulStorageCacheModule : IPatchModule {
     if (!_active) {
       return;
     }
-    foreach (var kvp in MapCaches) {
+    foreach (KeyValuePair<Map, VersionedNegativeCache> kvp in MapCaches) {
       kvp.Value.InvalidateAll();
     }
   }

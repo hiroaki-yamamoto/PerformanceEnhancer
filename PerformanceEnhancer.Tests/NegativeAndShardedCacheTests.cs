@@ -1,4 +1,3 @@
-using System.Threading.Tasks;
 using PerformanceEnhancer.Core.Caches;
 using Xunit;
 
@@ -6,8 +5,8 @@ namespace PerformanceEnhancer.Tests;
 
 public sealed class NegativeAndShardedCacheTests {
   [Fact]
-  public void NegativeCacheRespectsVersionAndTtl() {
-    var cache = new VersionedNegativeCache(64);
+  public void NegativeCacheRespectsVersionTtlAndCapacity() {
+    var cache = new VersionedNegativeCache(32);
     int v1 = cache.CurrentVersion;
     cache.MarkInvalid(10, 1, v1, 100);
 
@@ -19,6 +18,30 @@ public sealed class NegativeAndShardedCacheTests {
     Assert.True(cache.IsMarkedInvalid(11, -1, 100, 100));
     cache.InvalidateAll();
     Assert.False(cache.IsMarkedInvalid(11, -1, 100, 100));
+
+    // Capacity rollover per shard stays bounded and functional.
+    int v2 = cache.CurrentVersion;
+    for (int i = 0; i < 64; i++) {
+      cache.MarkInvalid(i * 16, 1, v2, 300);
+    }
+    Assert.True(cache.IsMarkedInvalid(63 * 16, 1, 300, 100));
+  }
+
+  [Fact]
+  public void ShardedVersionedCacheRespectsCustomComparerAndCapacityUpdate() {
+    var cache = new ShardedVersionedCache<string, int>(
+      shardCount: 4,
+      totalCapacity: 4,
+      comparer: StringComparer.OrdinalIgnoreCase);
+
+    cache.Set("Alpha", 1, version: 1, currentTick: 10);
+    Assert.True(cache.TryGet("ALPHA", 1, 10, 50, out int val));
+    Assert.Equal(1, val);
+
+    // Updating an existing key at shard capacity updates in place.
+    cache.Set("alpha", 2, version: 1, currentTick: 12);
+    Assert.True(cache.TryGet("Alpha", 1, 12, 50, out val));
+    Assert.Equal(2, val);
   }
 
   [Fact]

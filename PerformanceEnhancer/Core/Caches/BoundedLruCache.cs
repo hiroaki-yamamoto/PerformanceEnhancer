@@ -1,12 +1,9 @@
-using System;
-using System.Collections.Generic;
-using System.Threading;
-
 namespace PerformanceEnhancer.Core.Caches;
 
 /// <summary>
 /// Thread-safe bounded least-recently-used (LRU) cache with deterministic
-/// eviction when capacity is exceeded.
+/// eviction and evicted-node reuse so steady-state writes avoid allocating
+/// new list nodes.
 /// </summary>
 /// <typeparam name="TKey">Lookup key type.</typeparam>
 /// <typeparam name="TValue">Cached value type.</typeparam>
@@ -71,8 +68,8 @@ public sealed class BoundedLruCache<TKey, TValue> where TKey : notnull {
   }
 
   /// <summary>
-  /// Inserts or updates a key-value pair, evicting the least-recently-used
-  /// entry if capacity would be exceeded.
+  /// Inserts or updates a key-value pair, reusing the evicted
+  /// least-recently-used node when capacity is reached.
   /// </summary>
   /// <param name="key">Cache key.</param>
   /// <param name="value">Cache value.</param>
@@ -87,13 +84,16 @@ public sealed class BoundedLruCache<TKey, TValue> where TKey : notnull {
         return;
       }
 
+      LinkedListNode<Entry> node;
       if (_map.Count >= _capacity && _order.Last != null) {
-        LinkedListNode<Entry> victim = _order.Last;
+        node = _order.Last;
         _order.RemoveLast();
-        _map.Remove(victim.Value.Key);
+        _map.Remove(node.Value.Key);
+        node.Value = new Entry(key, value);
+      } else {
+        node = new LinkedListNode<Entry>(new Entry(key, value));
       }
 
-      var node = new LinkedListNode<Entry>(new Entry(key, value));
       _order.AddFirst(node);
       _map[key] = node;
     }

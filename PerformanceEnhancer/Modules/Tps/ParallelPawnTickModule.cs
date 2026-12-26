@@ -1,4 +1,3 @@
-using System;
 using HarmonyLib;
 using PerformanceEnhancer.Core.Compat;
 using PerformanceEnhancer.Core.Parallel;
@@ -12,7 +11,7 @@ namespace PerformanceEnhancer.Modules.Tps;
 /// Owns the shared <see cref="DeferredCommitQueue"/> barrier queue and checks
 /// for incompatible third-party parallel-tick mods before activating.
 /// </summary>
-public sealed class ParallelPawnTickModule : IPatchModule {
+public sealed class ParallelPawnTickModule : PatchModuleBase {
   public const string ModuleId = "OPT-TPS-12";
 
   /// <summary>
@@ -37,22 +36,17 @@ public sealed class ParallelPawnTickModule : IPatchModule {
   /// </summary>
   public static DeferredCommitQueue CommitQueue { get; } = new();
 
-  /// <inheritdoc />
-  public string Id => ModuleId;
+  /// <summary>Initializes the OPT-TPS-12 module descriptor.</summary>
+  public ParallelPawnTickModule()
+    : base(ModuleId, nameof(OptimizationSettings.EnableParallelPawnTicks)) {
+  }
 
   /// <inheritdoc />
-  public string SettingKey =>
-    nameof(OptimizationSettings.EnableParallelPawnTicks);
-
-  /// <inheritdoc />
-  public bool RequiresRestart => true;
-
-  /// <inheritdoc />
-  public bool IsEnabled(OptimizationSettings settings) =>
+  public override bool IsEnabled(OptimizationSettings settings) =>
     settings.EnableParallelPawnTicks;
 
   /// <inheritdoc />
-  public CompatDecision ResolveCompat(
+  public override CompatDecision ResolveCompat(
     MissileGirlState compat,
     OptimizationSettings settings) {
     if (compat.IsInstalled && compat.SoyuzActive) {
@@ -64,7 +58,7 @@ public sealed class ParallelPawnTickModule : IPatchModule {
   }
 
   /// <inheritdoc />
-  public PatchApplyResult Apply(
+  public override PatchApplyResult Apply(
     Harmony harmony,
     OptimizationSettings settings) {
     _ = harmony;
@@ -89,7 +83,7 @@ public sealed class ParallelPawnTickModule : IPatchModule {
   }
 
   /// <inheritdoc />
-  public void OnWorldOrMapReset() {
+  public override void OnWorldOrMapReset() {
     CommitQueue.Clear();
   }
 

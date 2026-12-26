@@ -1,7 +1,4 @@
-using System;
 using System.Collections.Concurrent;
-using System.Reflection;
-using System.Threading;
 using HarmonyLib;
 using PerformanceEnhancer.Core.Compat;
 using PerformanceEnhancer.Core.Diagnostics;
@@ -19,7 +16,7 @@ namespace PerformanceEnhancer.Modules.Tps;
 /// resolve quest reservations in O(1) with zero false negatives or
 /// positives. Supersedes Missile Girl's heuristic Soyuz mothballing.
 /// </summary>
-public sealed class WorldPawnIndexModule : IPatchModule {
+public sealed class WorldPawnIndexModule : PatchModuleBase {
   public const string ModuleId = "OPT-TPS-04";
 
   private const int SafetyTtlTicks = 250;
@@ -33,6 +30,7 @@ public sealed class WorldPawnIndexModule : IPatchModule {
     public readonly long Version = version;
     public readonly int StartTick = startTick;
     public readonly ConcurrentDictionary<Pawn, bool> Results = new();
+    public int ApproxCount;
   }
 
   private readonly record struct LookupState(
@@ -41,91 +39,61 @@ public sealed class WorldPawnIndexModule : IPatchModule {
 
   private static readonly GenerationCounter QuestVersion = new();
   private static CacheEpoch? _epoch;
-  private static bool _active;
+  private static volatile bool _active;
+
+  /// <summary>Initializes the OPT-TPS-04 module descriptor.</summary>
+  public WorldPawnIndexModule()
+    : base(ModuleId, nameof(OptimizationSettings.EnableWorldPawnIndex)) {
+  }
 
   /// <inheritdoc />
-  public string Id => ModuleId;
-
-  /// <inheritdoc />
-  public string SettingKey =>
-    nameof(OptimizationSettings.EnableWorldPawnIndex);
-
-  /// <inheritdoc />
-  public bool RequiresRestart => true;
-
-  /// <inheritdoc />
-  public bool IsEnabled(OptimizationSettings settings) =>
+  public override bool IsEnabled(OptimizationSettings settings) =>
     settings.EnableWorldPawnIndex;
 
   /// <inheritdoc />
-  public CompatDecision ResolveCompat(
+  public override CompatDecision ResolveCompat(
     MissileGirlState compat,
     OptimizationSettings settings) =>
     compat.ResolveSupersede(compat.SoyuzActive, "Soyuz");
 
   /// <inheritdoc />
-  public PatchApplyResult Apply(
+  public override PatchApplyResult Apply(
     Harmony harmony,
     OptimizationSettings settings) {
+    Type target = typeof(QuestManager);
+    Type patch = typeof(WorldPawnIndexModule);
     int count = 0;
 
-    MethodInfo isReserved = AccessTools.Method(
-      typeof(QuestManager),
-      nameof(QuestManager.IsReservedByAnyQuest),
-      new[] { typeof(Pawn) })
-      ?? throw new MissingMethodException(
-        nameof(QuestManager), nameof(QuestManager.IsReservedByAnyQuest));
+    count += HarmonyPatchHelper.PatchRequired(
+      harmony, target, nameof(QuestManager.IsReservedByAnyQuest),
+      new[] { typeof(Pawn) }, patch,
+      prefix: nameof(PrefixIsReservedByAnyQuest),
+      postfix: nameof(PostfixIsReservedByAnyQuest));
 
-    harmony.Patch(
-      isReserved,
-      prefix: new HarmonyMethod(
-        typeof(WorldPawnIndexModule), nameof(PrefixIsReservedByAnyQuest)),
-      postfix: new HarmonyMethod(
-        typeof(WorldPawnIndexModule), nameof(PostfixIsReservedByAnyQuest)));
-    count++;
-
-    count += Postfix(
-      harmony, typeof(QuestManager), nameof(QuestManager.Add),
-      new[] { typeof(Quest) });
-    count += Postfix(
-      harmony, typeof(QuestManager), nameof(QuestManager.Remove),
-      new[] { typeof(Quest) });
-    count += Postfix(
-      harmony, typeof(QuestManager),
-      nameof(QuestManager.Notify_PawnDiscarded),
-      new[] { typeof(Pawn) });
-    count += Postfix(
-      harmony, typeof(QuestManager),
-      nameof(QuestManager.Notify_FactionRemoved),
-      new[] { typeof(Faction) });
-    count += Postfix(
-      harmony, typeof(QuestManager), nameof(QuestManager.ExposeData),
-      Type.EmptyTypes);
+    count += HarmonyPatchHelper.PatchRequired(
+      harmony, target, nameof(QuestManager.Add), new[] { typeof(Quest) },
+      patch, postfix: nameof(Invalidate));
+    count += HarmonyPatchHelper.PatchRequired(
+      harmony, target, nameof(QuestManager.Remove), new[] { typeof(Quest) },
+      patch, postfix: nameof(Invalidate));
+    count += HarmonyPatchHelper.PatchRequired(
+      harmony, target, nameof(QuestManager.Notify_PawnDiscarded),
+      new[] { typeof(Pawn) }, patch, postfix: nameof(Invalidate));
+    count += HarmonyPatchHelper.PatchRequired(
+      harmony, target, nameof(QuestManager.Notify_FactionRemoved),
+      new[] { typeof(Faction) }, patch, postfix: nameof(Invalidate));
+    count += HarmonyPatchHelper.PatchRequired(
+      harmony, target, nameof(QuestManager.ExposeData), Type.EmptyTypes,
+      patch, postfix: nameof(Invalidate));
 
     _active = true;
     return PatchApplyResult.Succeeded(this, CompatDecision.Active, count);
   }
 
   /// <inheritdoc />
-  public void OnWorldOrMapReset() {
+  public override void OnWorldOrMapReset() {
     Volatile.Write(ref _epoch, null);
     QuestVersion.Advance();
-  }
-
-  private static int Postfix(
-    Harmony harmony,
-    Type type,
-    string name,
-    Type[] args) {
-    MethodInfo? method = AccessTools.Method(type, name, args);
-    if (method == null) {
-      throw new MissingMethodException(type.FullName, name);
-    }
-    harmony.Patch(
-      method,
-      postfix: new HarmonyMethod(
-        typeof(WorldPawnIndexModule), nameof(Invalidate)));
-    return 1;
   }
 
   private static void Invalidate() {
@@ -151,8 +119,9 @@ public sealed class WorldPawnIndexModule : IPatchModule {
         epoch.Version != ver ||
         (uint)(tick - epoch.StartTick) > SafetyTtlTicks) {
       var next = new CacheEpoch(__instance, ver, tick);
-      Interlocked.CompareExchange(ref _epoch, next, epoch);
-      epoch = next;
+      CacheEpoch? previous = Interlocked.CompareExchange(
+        ref _epoch, next, epoch);
+      epoch = ReferenceEquals(previous, epoch) ? next : previous ?? next;
     } else if (epoch.Results.TryGetValue(p, out bool cached)) {
       __result = cached;
       __state = default;
@@ -175,9 +144,14 @@ public sealed class WorldPawnIndexModule : IPatchModule {
     if (epoch.Version != QuestVersion.Current) {
       return;
     }
-    if (epoch.Results.Count >= MaxCachedEntries) {
+    if (Volatile.Read(ref epoch.ApproxCount) >= MaxCachedEntries) {
       epoch.Results.Clear();
+      Volatile.Write(ref epoch.ApproxCount, 0);
     }
-    epoch.Results[__state.Pawn] = __result;
+    if (epoch.Results.TryAdd(__state.Pawn, __result)) {
+      Interlocked.Increment(ref epoch.ApproxCount);
+    } else {
+      epoch.Results[__state.Pawn] = __result;
+    }
   }
 }

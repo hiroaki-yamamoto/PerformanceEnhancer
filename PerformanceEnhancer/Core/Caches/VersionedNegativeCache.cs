@@ -1,12 +1,12 @@
-using System;
 using System.Collections.Concurrent;
-using System.Threading;
 
 namespace PerformanceEnhancer.Core.Caches;
 
 /// <summary>
 /// Bounded, sharded negative cache keyed by (itemId, factionId) and validated
-/// against a monotonic version stamp plus bounded tick TTL.
+/// against a monotonic version stamp plus bounded tick TTL. Tracks per-shard
+/// approximate counts atomically to avoid lock-all <c>ConcurrentDictionary
+/// .Count</c> calls on hot write paths.
 /// </summary>
 public sealed class VersionedNegativeCache {
   private readonly record struct Stamp(int Version, int Tick);
@@ -15,6 +15,7 @@ public sealed class VersionedNegativeCache {
   private const int ShardMask = ShardCount - 1;
 
   private readonly ConcurrentDictionary<ulong, Stamp>[] _shards;
+  private readonly int[] _shardCounts;
   private readonly int _maxEntriesPerShard;
   private int _version = 1;
 
@@ -28,6 +29,7 @@ public sealed class VersionedNegativeCache {
     }
     _maxEntriesPerShard = Math.Max(1, totalCapacity / ShardCount);
     _shards = new ConcurrentDictionary<ulong, Stamp>[ShardCount];
+    _shardCounts = new int[ShardCount];
     for (int i = 0; i < ShardCount; i++) {
       _shards[i] = new ConcurrentDictionary<ulong, Stamp>();
     }
@@ -52,17 +54,17 @@ public sealed class VersionedNegativeCache {
     int factionId,
     int currentTick,
     int maxAgeTicks) {
+    int shardIndex = itemId & ShardMask;
     ulong key = PackKey(itemId, factionId);
-    ConcurrentDictionary<ulong, Stamp> shard = _shards[itemId & ShardMask];
+    ConcurrentDictionary<ulong, Stamp> shard = _shards[shardIndex];
     if (!shard.TryGetValue(key, out Stamp stamp)) {
       return false;
     }
-    if (stamp.Version != Volatile.Read(ref _version)) {
-      shard.TryRemove(key, out _);
-      return false;
-    }
-    if ((uint)(currentTick - stamp.Tick) > (uint)maxAgeTicks) {
-      shard.TryRemove(key, out _);
+    if (stamp.Version != Volatile.Read(ref _version) ||
+        (uint)(currentTick - stamp.Tick) > (uint)maxAgeTicks) {
+      if (shard.TryRemove(key, out _)) {
+        Interlocked.Decrement(ref _shardCounts[shardIndex]);
+      }
       return false;
     }
     return true;
@@ -83,12 +85,19 @@ public sealed class VersionedNegativeCache {
     if (capturedVersion != Volatile.Read(ref _version)) {
       return;
     }
-    ConcurrentDictionary<ulong, Stamp> shard = _shards[itemId & ShardMask];
-    if (shard.Count >= _maxEntriesPerShard) {
+    int shardIndex = itemId & ShardMask;
+    ConcurrentDictionary<ulong, Stamp> shard = _shards[shardIndex];
+    if (Volatile.Read(ref _shardCounts[shardIndex]) >= _maxEntriesPerShard) {
       shard.Clear();
+      Volatile.Write(ref _shardCounts[shardIndex], 0);
     }
-    shard[PackKey(itemId, factionId)] =
-      new Stamp(capturedVersion, currentTick);
+    ulong key = PackKey(itemId, factionId);
+    var stamp = new Stamp(capturedVersion, currentTick);
+    if (shard.TryAdd(key, stamp)) {
+      Interlocked.Increment(ref _shardCounts[shardIndex]);
+    } else {
+      shard[key] = stamp;
+    }
   }
 
   /// <summary>
@@ -105,6 +114,7 @@ public sealed class VersionedNegativeCache {
     Interlocked.Increment(ref _version);
     for (int i = 0; i < ShardCount; i++) {
       _shards[i].Clear();
+      Volatile.Write(ref _shardCounts[i], 0);
     }
   }
 

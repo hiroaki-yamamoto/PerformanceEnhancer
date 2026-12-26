@@ -1,5 +1,3 @@
-using System.Collections.Generic;
-using System.IO;
 using System.Text;
 using PerformanceEnhancer.Core.Caches;
 using PerformanceEnhancer.Core.Compat;
@@ -41,18 +39,19 @@ public sealed class CompatAndManifestTests {
 
   [Fact]
   public void XmlCacheManifestIsDeterministicAndAtomic() {
+    string longEntry = new('x', 1024);
     string h1 = XmlCacheManifest.ComputeDigest(
-      "1.7.0", new[] { "modA:1.0", "file.xml:10:99" });
+      "1.7.0", new[] { "modA:1.0", "file.xml:10:99", longEntry });
     string h2 = XmlCacheManifest.ComputeDigest(
-      "1.7.0", new[] { "modA:1.0", "file.xml:10:99" });
+      "1.7.0", new[] { "modA:1.0", "file.xml:10:99", longEntry });
     string h3 = XmlCacheManifest.ComputeDigest(
-      "1.7.0", new[] { "modA:1.0", "file.xml:11:99" });
+      "1.7.0", new[] { "modA:1.0", "file.xml:11:99", longEntry });
 
     Assert.Equal(h1, h2);
     Assert.NotEqual(h1, h3);
 
     string tempDir = Path.Combine(
-      Path.GetTempPath(), $"pe_test_{System.Guid.NewGuid():N}");
+      Path.GetTempPath(), $"pe_test_{Guid.NewGuid():N}");
     string target = Path.Combine(tempDir, "cache.bin");
     try {
       XmlCacheManifest.WriteAtomic(target, Encoding.UTF8.GetBytes("v1"));

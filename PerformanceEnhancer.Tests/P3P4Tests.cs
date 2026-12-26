@@ -1,7 +1,3 @@
-using System;
-using System.Collections.Generic;
-using System.IO;
-using System.Threading.Tasks;
 using PerformanceEnhancer.Core.Caches;
 using PerformanceEnhancer.Core.Parallel;
 using Xunit;

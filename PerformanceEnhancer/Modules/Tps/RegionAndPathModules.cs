@@ -1,5 +1,3 @@
-using System;
-using System.Collections.Generic;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
@@ -18,72 +16,53 @@ namespace PerformanceEnhancer.Modules.Tps;
 /// thread-safe via <see cref="ThreadStaticLists{T}"/> and skips redundant
 /// region membership checks for unchanged single-cell registrations.
 /// </summary>
-public sealed class RegionUpdateSkipModule : IPatchModule {
+public sealed class RegionUpdateSkipModule : PatchModuleBase {
   public const string ModuleId = "OPT-TPS-09a";
 
-  private sealed class RegionStamp {
-    public Region? LastRegion;
-    public Map? LastMap;
+  private sealed class RegionEntry(Map map, Region region) {
+    public readonly Map Map = map;
+    public readonly Region Region = region;
   }
 
-  private static readonly ConditionalWeakTable<Thing, RegionStamp> Stamps =
+  private sealed class StampBox {
+    public RegionEntry? Current;
+  }
+
+  private static readonly ConditionalWeakTable<Thing, StampBox> Stamps =
     new();
-  private static bool _active;
+  private static volatile bool _active;
+
+  /// <summary>Initializes the OPT-TPS-09a module descriptor.</summary>
+  public RegionUpdateSkipModule()
+    : base(ModuleId, nameof(OptimizationSettings.EnableRegionUpdateSkip)) {
+  }
 
   /// <inheritdoc />
-  public string Id => ModuleId;
-
-  /// <inheritdoc />
-  public string SettingKey =>
-    nameof(OptimizationSettings.EnableRegionUpdateSkip);
-
-  /// <inheritdoc />
-  public bool RequiresRestart => true;
-
-  /// <inheritdoc />
-  public bool IsEnabled(OptimizationSettings settings) =>
+  public override bool IsEnabled(OptimizationSettings settings) =>
     settings.EnableRegionUpdateSkip;
 
   /// <inheritdoc />
-  public CompatDecision ResolveCompat(
-    MissileGirlState compat,
-    OptimizationSettings settings) => CompatDecision.Active;
-
-  /// <inheritdoc />
-  public PatchApplyResult Apply(
+  public override PatchApplyResult Apply(
     Harmony harmony,
     OptimizationSettings settings) {
-    MethodInfo register = AccessTools.Method(
-      typeof(RegionListersUpdater),
-      nameof(RegionListersUpdater.RegisterInRegions),
-      new[] { typeof(Thing), typeof(Map) })
-      ?? throw new MissingMethodException(
-        nameof(RegionListersUpdater),
-        nameof(RegionListersUpdater.RegisterInRegions));
+    Type target = typeof(RegionListersUpdater);
+    Type patch = typeof(RegionUpdateSkipModule);
+    Type[] args = { typeof(Thing), typeof(Map) };
+    int count = 0;
 
-    MethodInfo deregister = AccessTools.Method(
-      typeof(RegionListersUpdater),
-      nameof(RegionListersUpdater.DeregisterInRegions),
-      new[] { typeof(Thing), typeof(Map) })
-      ?? throw new MissingMethodException(
-        nameof(RegionListersUpdater),
-        nameof(RegionListersUpdater.DeregisterInRegions));
-
-    harmony.Patch(
-      register,
-      prefix: new HarmonyMethod(
-        typeof(RegionUpdateSkipModule), nameof(PrefixRegisterInRegions)));
-    harmony.Patch(
-      deregister,
-      prefix: new HarmonyMethod(
-        typeof(RegionUpdateSkipModule), nameof(PrefixDeregisterInRegions)));
+    count += HarmonyPatchHelper.PatchRequired(
+      harmony, target, nameof(RegionListersUpdater.RegisterInRegions), args,
+      patch, prefix: nameof(PrefixRegisterInRegions));
+    count += HarmonyPatchHelper.PatchRequired(
+      harmony, target, nameof(RegionListersUpdater.DeregisterInRegions), args,
+      patch, prefix: nameof(PrefixDeregisterInRegions));
 
     _active = true;
-    return PatchApplyResult.Succeeded(this, CompatDecision.Active, 2);
+    return PatchApplyResult.Succeeded(this, CompatDecision.Active, count);
   }
 
   /// <inheritdoc />
-  public void OnWorldOrMapReset() {
+  public override void OnWorldOrMapReset() {
     Stamps.Clear();
   }
 
@@ -91,9 +70,8 @@ public sealed class RegionUpdateSkipModule : IPatchModule {
     if (!_active || thing == null) {
       return;
     }
-    if (Stamps.TryGetValue(thing, out RegionStamp? stamp)) {
-      stamp.LastRegion = null;
-      stamp.LastMap = null;
+    if (Stamps.TryGetValue(thing, out StampBox? box)) {
+      Volatile.Write(ref box.Current, null);
     }
   }
 
@@ -111,11 +89,12 @@ public sealed class RegionUpdateSkipModule : IPatchModule {
     if (size.x == 1 && size.z == 1 && thing.Position.InBounds(map)) {
       Region? current = map.regionGrid.GetValidRegionAt_NoRebuild(
         thing.Position);
-      if (current != null &&
-          Stamps.TryGetValue(thing, out RegionStamp? stamp) &&
-          ReferenceEquals(stamp.LastMap, map) &&
-          ReferenceEquals(stamp.LastRegion, current)) {
-        if (current.ListerThings.Contains(thing)) {
+      if (current != null && Stamps.TryGetValue(thing, out StampBox? box)) {
+        RegionEntry? entry = Volatile.Read(ref box.Current);
+        if (entry != null &&
+            ReferenceEquals(entry.Map, map) &&
+            ReferenceEquals(entry.Region, current) &&
+            current.ListerThings.Contains(thing)) {
           ModuleDiagnostics.RecordHit(ModuleId);
           return false;
         }
@@ -133,9 +112,8 @@ public sealed class RegionUpdateSkipModule : IPatchModule {
         }
       }
       if (size.x == 1 && size.z == 1 && scratch.Count == 1) {
-        RegionStamp stamp = Stamps.GetOrCreateValue(thing);
-        stamp.LastMap = map;
-        stamp.LastRegion = scratch[0];
+        StampBox box = Stamps.GetOrCreateValue(thing);
+        Volatile.Write(ref box.Current, new RegionEntry(map, scratch[0]));
       }
       ModuleDiagnostics.RecordMiss(ModuleId);
       return false;
@@ -150,35 +128,25 @@ public sealed class RegionUpdateSkipModule : IPatchModule {
 /// synchronous <see cref="PathFinder.FindPathNow"/> with a thread-local
 /// pooled array cleared immediately after the call completes.
 /// </summary>
-public sealed class PathFinderPoolingModule : IPatchModule {
+public sealed class PathFinderPoolingModule : PatchModuleBase {
   public const string ModuleId = "OPT-TPS-09b";
 
   [ThreadStatic]
   private static PathRequest[]? _singleRequestBuffer;
 
-  private static bool _active;
+  private static volatile bool _active;
+
+  /// <summary>Initializes the OPT-TPS-09b module descriptor.</summary>
+  public PathFinderPoolingModule()
+    : base(ModuleId, nameof(OptimizationSettings.EnablePathFinderPooling)) {
+  }
 
   /// <inheritdoc />
-  public string Id => ModuleId;
-
-  /// <inheritdoc />
-  public string SettingKey =>
-    nameof(OptimizationSettings.EnablePathFinderPooling);
-
-  /// <inheritdoc />
-  public bool RequiresRestart => true;
-
-  /// <inheritdoc />
-  public bool IsEnabled(OptimizationSettings settings) =>
+  public override bool IsEnabled(OptimizationSettings settings) =>
     settings.EnablePathFinderPooling;
 
   /// <inheritdoc />
-  public CompatDecision ResolveCompat(
-    MissileGirlState compat,
-    OptimizationSettings settings) => CompatDecision.Active;
-
-  /// <inheritdoc />
-  public PatchApplyResult Apply(
+  public override PatchApplyResult Apply(
     Harmony harmony,
     OptimizationSettings settings) {
     MethodInfo? findPathNow = null;
@@ -207,7 +175,7 @@ public sealed class PathFinderPoolingModule : IPatchModule {
   }
 
   /// <inheritdoc />
-  public void OnWorldOrMapReset() {
+  public override void OnWorldOrMapReset() {
     if (_singleRequestBuffer != null) {
       _singleRequestBuffer[0] = null!;
     }

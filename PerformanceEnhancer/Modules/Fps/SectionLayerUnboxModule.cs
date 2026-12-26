@@ -1,5 +1,3 @@
-using System;
-using System.Collections.Generic;
 using System.Reflection;
 using System.Reflection.Emit;
 using HarmonyLib;
@@ -7,7 +5,6 @@ using PerformanceEnhancer.Core.Compat;
 using PerformanceEnhancer.Core.Utils;
 using PerformanceEnhancer.Settings;
 using RimWorld;
-using Verse;
 
 namespace PerformanceEnhancer.Modules.Fps;
 
@@ -17,69 +14,41 @@ namespace PerformanceEnhancer.Modules.Fps;
 /// <see cref="SectionLayer_SubstructureProps"/> by transpiling them to
 /// unboxed integer bitwise flag checks.
 /// </summary>
-public sealed class SectionLayerUnboxModule : IPatchModule {
+public sealed class SectionLayerUnboxModule : PatchModuleBase {
   public const string ModuleId = "OPT-FPS-01";
 
-  /// <inheritdoc />
-  public string Id => ModuleId;
+  /// <summary>Initializes the OPT-FPS-01 module descriptor.</summary>
+  public SectionLayerUnboxModule()
+    : base(ModuleId, nameof(OptimizationSettings.EnableSectionLayerUnbox)) {
+  }
 
   /// <inheritdoc />
-  public string SettingKey =>
-    nameof(OptimizationSettings.EnableSectionLayerUnbox);
-
-  /// <inheritdoc />
-  public bool RequiresRestart => true;
-
-  /// <inheritdoc />
-  public bool IsEnabled(OptimizationSettings settings) =>
+  public override bool IsEnabled(OptimizationSettings settings) =>
     settings.EnableSectionLayerUnbox;
 
   /// <inheritdoc />
-  public CompatDecision ResolveCompat(
-    MissileGirlState compat,
-    OptimizationSettings settings) => CompatDecision.Active;
-
-  /// <inheritdoc />
-  public PatchApplyResult Apply(
+  public override PatchApplyResult Apply(
     Harmony harmony,
     OptimizationSettings settings) {
-    var transpiler = new HarmonyMethod(
-      typeof(SectionLayerUnboxModule), nameof(TranspileHasFlag));
-
+    Type patchType = typeof(SectionLayerUnboxModule);
     int count = 0;
-    count += Patch(
-      harmony, typeof(SectionLayer_TerrainEdges), "DrawCorners", transpiler);
-    count += Patch(
-      harmony, typeof(SectionLayer_TerrainEdges), "DrawLoop", transpiler);
-    count += Patch(
-      harmony, typeof(SectionLayer_TerrainEdges), "ShouldDrawLoop",
-      transpiler);
-    count += Patch(
-      harmony, typeof(SectionLayer_SubstructureProps), "DrawCorners",
-      transpiler);
-    count += Patch(
-      harmony, typeof(SectionLayer_SubstructureProps), "Regenerate",
-      transpiler);
+    count += HarmonyPatchHelper.PatchRequired(
+      harmony, typeof(SectionLayer_TerrainEdges), "DrawCorners", null,
+      patchType, transpiler: nameof(TranspileHasFlag));
+    count += HarmonyPatchHelper.PatchRequired(
+      harmony, typeof(SectionLayer_TerrainEdges), "DrawLoop", null,
+      patchType, transpiler: nameof(TranspileHasFlag));
+    count += HarmonyPatchHelper.PatchRequired(
+      harmony, typeof(SectionLayer_TerrainEdges), "ShouldDrawLoop", null,
+      patchType, transpiler: nameof(TranspileHasFlag));
+    count += HarmonyPatchHelper.PatchRequired(
+      harmony, typeof(SectionLayer_SubstructureProps), "DrawCorners", null,
+      patchType, transpiler: nameof(TranspileHasFlag));
+    count += HarmonyPatchHelper.PatchRequired(
+      harmony, typeof(SectionLayer_SubstructureProps), "Regenerate", null,
+      patchType, transpiler: nameof(TranspileHasFlag));
 
     return PatchApplyResult.Succeeded(this, CompatDecision.Active, count);
-  }
-
-  /// <inheritdoc />
-  public void OnWorldOrMapReset() {
-    // Stateless IL transpiler.
-  }
-
-  private static int Patch(
-    Harmony harmony,
-    Type type,
-    string methodName,
-    HarmonyMethod transpiler) {
-    MethodInfo? method = AccessTools.Method(type, methodName);
-    if (method == null) {
-      throw new MissingMethodException(type.FullName, methodName);
-    }
-    harmony.Patch(method, transpiler: transpiler);
-    return 1;
   }
 
   private static IEnumerable<CodeInstruction> TranspileHasFlag(

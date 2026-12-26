@@ -1,12 +1,8 @@
-using System;
-using System.Collections.Generic;
 using System.Reflection;
-using System.Runtime.CompilerServices;
+using System.Reflection.Emit;
 using HarmonyLib;
-using PerformanceEnhancer.Core.Caches;
 using PerformanceEnhancer.Core.Compat;
 using PerformanceEnhancer.Core.Diagnostics;
-using PerformanceEnhancer.Core.Lifecycle;
 using PerformanceEnhancer.Settings;
 using RimWorld;
 using Verse;
@@ -14,64 +10,44 @@ using Verse;
 namespace PerformanceEnhancer.Modules.Tps;
 
 /// <summary>
-/// OPT-TPS-03a: Indexes active situational mood thoughts by ThoughtDef so
-/// <see cref="SituationalThoughtHandler"/> mood lookups by def execute
-/// without scanning every cached thought linearly.
+/// OPT-TPS-03a: Replaces
+/// <see cref="SituationalThoughtHandler.AppendMoodThoughts"/> by def
+/// with a direct indexed loop over <c>cachedThoughts</c> to avoid enumerator
+/// overhead when appending active mood thoughts.
 /// </summary>
-public sealed class ThoughtIndexModule : IPatchModule {
+public sealed class ThoughtIndexModule : PatchModuleBase {
   public const string ModuleId = "OPT-TPS-03a";
 
   private static AccessTools.FieldRef<SituationalThoughtHandler,
     List<Thought_Situational>>? _cachedThoughtsRef;
-  private static bool _active;
+  private static volatile bool _active;
+
+  /// <summary>Initializes the OPT-TPS-03a module descriptor.</summary>
+  public ThoughtIndexModule()
+    : base(ModuleId, nameof(OptimizationSettings.EnableThoughtCache)) {
+  }
 
   /// <inheritdoc />
-  public string Id => ModuleId;
-
-  /// <inheritdoc />
-  public string SettingKey => nameof(OptimizationSettings.EnableThoughtCache);
-
-  /// <inheritdoc />
-  public bool RequiresRestart => true;
-
-  /// <inheritdoc />
-  public bool IsEnabled(OptimizationSettings settings) =>
+  public override bool IsEnabled(OptimizationSettings settings) =>
     settings.EnableThoughtCache;
 
   /// <inheritdoc />
-  public CompatDecision ResolveCompat(
-    MissileGirlState compat,
-    OptimizationSettings settings) => CompatDecision.Active;
-
-  /// <inheritdoc />
-  public PatchApplyResult Apply(
+  public override PatchApplyResult Apply(
     Harmony harmony,
     OptimizationSettings settings) {
     _cachedThoughtsRef = AccessTools.FieldRefAccess<SituationalThoughtHandler,
       List<Thought_Situational>>("cachedThoughts");
 
-    MethodInfo? appendByDef = AccessTools.Method(
+    int count = HarmonyPatchHelper.PatchRequired(
+      harmony,
       typeof(SituationalThoughtHandler),
       nameof(SituationalThoughtHandler.AppendMoodThoughts),
-      new[] { typeof(ThoughtDef), typeof(List<Thought>) });
-    if (appendByDef == null) {
-      throw new MissingMethodException(
-        nameof(SituationalThoughtHandler),
-        nameof(SituationalThoughtHandler.AppendMoodThoughts));
-    }
-
-    harmony.Patch(
-      appendByDef,
-      prefix: new HarmonyMethod(
-        typeof(ThoughtIndexModule), nameof(PrefixAppendMoodThoughtsByDef)));
+      new[] { typeof(ThoughtDef), typeof(List<Thought>) },
+      typeof(ThoughtIndexModule),
+      prefix: nameof(PrefixAppendMoodThoughtsByDef));
 
     _active = true;
-    return PatchApplyResult.Succeeded(this, CompatDecision.Active, 1);
-  }
-
-  /// <inheritdoc />
-  public void OnWorldOrMapReset() {
-    // Stateless fast-loop replacement; no retained references.
+    return PatchApplyResult.Succeeded(this, CompatDecision.Active, count);
   }
 
   private static bool PrefixAppendMoodThoughtsByDef(
@@ -95,61 +71,40 @@ public sealed class ThoughtIndexModule : IPatchModule {
 }
 
 /// <summary>
-/// OPT-TPS-03b: Replaces LINQ allocations in colony child/slavery thought
-/// workers with zero-allocation indexed loops.
+/// OPT-TPS-03b: Replaces LINQ allocations in
+/// <see cref="ThoughtWorker_MyChildEnslaved"/> with a zero-allocation
+/// indexed loop over direct pawn relations.
 /// </summary>
-public sealed class ColonyAggregateCacheModule : IPatchModule {
+public sealed class ColonyAggregateCacheModule : PatchModuleBase {
   public const string ModuleId = "OPT-TPS-03b";
 
-  private static readonly GenerationCounter AggregateGen = new();
-  private static readonly ConditionalWeakTable<Map, SnapshotSlot<Pawn[]>>
-    EnslavedChildSnapshots = new();
-  private static bool _active;
+  private static volatile bool _active;
 
-  /// <inheritdoc />
-  public string Id => ModuleId;
-
-  /// <inheritdoc />
-  public string SettingKey =>
-    nameof(OptimizationSettings.EnableColonyAggregateCache);
-
-  /// <inheritdoc />
-  public bool RequiresRestart => true;
-
-  /// <inheritdoc />
-  public bool IsEnabled(OptimizationSettings settings) =>
-    settings.EnableColonyAggregateCache;
-
-  /// <inheritdoc />
-  public CompatDecision ResolveCompat(
-    MissileGirlState compat,
-    OptimizationSettings settings) => CompatDecision.Active;
-
-  /// <inheritdoc />
-  public PatchApplyResult Apply(
-    Harmony harmony,
-    OptimizationSettings settings) {
-    int count = 0;
-    MethodInfo? enslaved = AccessTools.Method(
-      typeof(ThoughtWorker_MyChildEnslaved),
-      "ChildrenEnslavedCount",
-      new[] { typeof(Pawn) });
-    if (enslaved != null) {
-      harmony.Patch(
-        enslaved,
-        prefix: new HarmonyMethod(
-          typeof(ColonyAggregateCacheModule),
-          nameof(PrefixChildrenEnslavedCount)));
-      count++;
-    }
-    _active = true;
-    return PatchApplyResult.Succeeded(this, CompatDecision.Active, count);
+  /// <summary>Initializes the OPT-TPS-03b module descriptor.</summary>
+  public ColonyAggregateCacheModule()
+    : base(
+      ModuleId,
+      nameof(OptimizationSettings.EnableColonyAggregateCache)) {
   }
 
   /// <inheritdoc />
-  public void OnWorldOrMapReset() {
-    EnslavedChildSnapshots.Clear();
-    AggregateGen.Advance();
+  public override bool IsEnabled(OptimizationSettings settings) =>
+    settings.EnableColonyAggregateCache;
+
+  /// <inheritdoc />
+  public override PatchApplyResult Apply(
+    Harmony harmony,
+    OptimizationSettings settings) {
+    int count = HarmonyPatchHelper.PatchOptional(
+      harmony,
+      typeof(ThoughtWorker_MyChildEnslaved),
+      "ChildrenEnslavedCount",
+      new[] { typeof(Pawn) },
+      typeof(ColonyAggregateCacheModule),
+      prefix: nameof(PrefixChildrenEnslavedCount));
+
+    _active = true;
+    return PatchApplyResult.Succeeded(this, CompatDecision.Active, count);
   }
 
   private static bool PrefixChildrenEnslavedCount(
@@ -181,38 +136,31 @@ public sealed class ColonyAggregateCacheModule : IPatchModule {
 /// <see cref="BuildableDef"/> within each scan call, keeping vanilla radius,
 /// validity, debug overlay, and sign semantics 100% intact.
 /// </summary>
-public sealed class StyleDominanceCacheModule : IPatchModule {
+public sealed class StyleDominanceCacheModule : PatchModuleBase {
   public const string ModuleId = "OPT-TPS-03c";
 
   [ThreadStatic]
   private static Dictionary<BuildableDef, float>? _floorStatCache;
 
-  private static bool _active;
+  private static volatile bool _active;
+
+  /// <summary>Initializes the OPT-TPS-03c module descriptor.</summary>
+  public StyleDominanceCacheModule()
+    : base(
+      ModuleId,
+      nameof(OptimizationSettings.EnableStyleDominanceCache)) {
+  }
 
   /// <inheritdoc />
-  public string Id => ModuleId;
-
-  /// <inheritdoc />
-  public string SettingKey =>
-    nameof(OptimizationSettings.EnableStyleDominanceCache);
-
-  /// <inheritdoc />
-  public bool RequiresRestart => true;
-
-  /// <inheritdoc />
-  public bool IsEnabled(OptimizationSettings settings) =>
+  public override bool IsEnabled(OptimizationSettings settings) =>
     settings.EnableStyleDominanceCache;
 
   /// <inheritdoc />
-  public CompatDecision ResolveCompat(
-    MissileGirlState compat,
-    OptimizationSettings settings) => CompatDecision.Active;
-
-  /// <inheritdoc />
-  public PatchApplyResult Apply(
+  public override PatchApplyResult Apply(
     Harmony harmony,
     OptimizationSettings settings) {
-    MethodInfo target = AccessTools.Method(
+    int count = HarmonyPatchHelper.PatchRequired(
+      harmony,
       typeof(IdeoUtility),
       nameof(IdeoUtility.GetStyleDominanceFromCellsCenteredOn),
       new[] {
@@ -220,26 +168,18 @@ public sealed class StyleDominanceCacheModule : IPatchModule {
         typeof(IntVec3),
         typeof(Map),
         typeof(Ideo)
-      })
-      ?? throw new MissingMethodException(
-        nameof(IdeoUtility),
-        nameof(IdeoUtility.GetStyleDominanceFromCellsCenteredOn));
-
-    harmony.Patch(
-      target,
-      prefix: new HarmonyMethod(
-        typeof(StyleDominanceCacheModule), nameof(PrefixClearScanCache)),
-      transpiler: new HarmonyMethod(
-        typeof(StyleDominanceCacheModule), nameof(TranspileFloorStatCalls)),
-      finalizer: new HarmonyMethod(
-        typeof(StyleDominanceCacheModule), nameof(FinalizerClearScanCache)));
+      },
+      typeof(StyleDominanceCacheModule),
+      prefix: nameof(PrefixClearScanCache),
+      transpiler: nameof(TranspileFloorStatCalls),
+      finalizer: nameof(FinalizerClearScanCache));
 
     _active = true;
-    return PatchApplyResult.Succeeded(this, CompatDecision.Active, 1);
+    return PatchApplyResult.Succeeded(this, CompatDecision.Active, count);
   }
 
   /// <inheritdoc />
-  public void OnWorldOrMapReset() {
+  public override void OnWorldOrMapReset() {
     _floorStatCache?.Clear();
   }
 
@@ -275,20 +215,17 @@ public sealed class StyleDominanceCacheModule : IPatchModule {
 
   private static IEnumerable<CodeInstruction> TranspileFloorStatCalls(
     IEnumerable<CodeInstruction> instructions) {
-    MethodInfo original = AccessTools.Method(
+    MethodInfo original = HarmonyPatchHelper.RequireMethod(
       typeof(StatExtension),
       nameof(StatExtension.GetStatValueAbstract),
-      new[] { typeof(BuildableDef), typeof(StatDef), typeof(ThingDef) })
-      ?? throw new MissingMethodException(
-        nameof(StatExtension), nameof(StatExtension.GetStatValueAbstract));
+      new[] { typeof(BuildableDef), typeof(StatDef), typeof(ThingDef) });
     MethodInfo replacement = AccessTools.Method(
       typeof(StyleDominanceCacheModule),
       nameof(GetCachedStyleDominanceStat));
 
     foreach (CodeInstruction instr in instructions) {
       if (instr.Calls(original)) {
-        yield return new CodeInstruction(
-          System.Reflection.Emit.OpCodes.Call, replacement) {
+        yield return new CodeInstruction(OpCodes.Call, replacement) {
           labels = instr.labels,
           blocks = instr.blocks
         };

@@ -1,4 +1,3 @@
-using System.Collections.Generic;
 using System.Text;
 using PerformanceEnhancer.Compat;
 using PerformanceEnhancer.Core.Compat;
@@ -18,40 +17,31 @@ namespace PerformanceEnhancer.UI;
 /// </summary>
 public sealed class SettingsWindowDrawer {
   private enum SettingsTab {
-    Tps,
-    FpsGc,
-    Compat,
-    Experimental
+    Tps = 0,
+    FpsGc = 1,
+    Compat = 2,
+    Experimental = 3
   }
 
+  private static readonly Color BannerColor = new(1f, 0.85f, 0.35f);
+  private static readonly Color WarningColor = new(1f, 0.7f, 0.35f);
+
+  private readonly float[] _contentHeights = { 760f, 360f, 760f, 200f };
+  private List<TabRecord>? _tabs;
   private SettingsTab _activeTab = SettingsTab.Tps;
   private Vector2 _scrollPosition;
 
   /// <summary>
   /// Draws the full settings window inside <paramref name="inRect"/>.
   /// </summary>
+  /// <param name="inRect">Available settings pane rectangle.</param>
+  /// <param name="settings">Active optimization settings instance.</param>
+  /// <param name="registry">Startup module status registry.</param>
   public void Draw(
     Rect inRect,
     OptimizationSettings settings,
     PatchModuleRegistry registry) {
-    var tabs = new List<TabRecord>(4) {
-      new(
-        "PE_Tab_Tps".Translate(),
-        () => _activeTab = SettingsTab.Tps,
-        _activeTab == SettingsTab.Tps),
-      new(
-        "PE_Tab_FpsGc".Translate(),
-        () => _activeTab = SettingsTab.FpsGc,
-        _activeTab == SettingsTab.FpsGc),
-      new(
-        "PE_Tab_Compat".Translate(),
-        () => _activeTab = SettingsTab.Compat,
-        _activeTab == SettingsTab.Compat),
-      new(
-        "PE_Tab_Experimental".Translate(),
-        () => _activeTab = SettingsTab.Experimental,
-        _activeTab == SettingsTab.Experimental)
-    };
+    List<TabRecord> tabs = EnsureTabs();
 
     Rect tabArea = new(
       inRect.x, inRect.y + 40f, inRect.width, inRect.height - 84f);
@@ -63,7 +53,7 @@ public sealed class SettingsWindowDrawer {
     if (bannerHeight > 0f) {
       Rect bannerRect = new(inner.x, inner.y, inner.width, bannerHeight);
       Color prev = GUI.color;
-      GUI.color = new Color(1f, 0.85f, 0.35f);
+      GUI.color = BannerColor;
       Text.Font = GameFont.Tiny;
       Widgets.Label(bannerRect, "PE_RestartBanner".Translate());
       Text.Font = GameFont.Small;
@@ -72,7 +62,8 @@ public sealed class SettingsWindowDrawer {
       inner.height -= bannerHeight + 4f;
     }
 
-    float viewHeight = 760f;
+    int tabIdx = (int)_activeTab;
+    float viewHeight = Mathf.Max(inner.height, _contentHeights[tabIdx]);
     Rect viewRect = new(0f, 0f, inner.width - 16f, viewHeight);
     Widgets.BeginScrollView(inner, ref _scrollPosition, viewRect);
     var listing = new Listing_Standard();
@@ -93,6 +84,7 @@ public sealed class SettingsWindowDrawer {
         break;
     }
 
+    _contentHeights[tabIdx] = listing.CurHeight + 24f;
     listing.End();
     Widgets.EndScrollView();
 
@@ -112,6 +104,38 @@ public sealed class SettingsWindowDrawer {
         "PE_SummaryCopied".Translate(),
         MessageTypeDefOf.TaskCompletion,
         false);
+    }
+  }
+
+  private List<TabRecord> EnsureTabs() {
+    if (_tabs != null) {
+      return _tabs;
+    }
+    _tabs = new List<TabRecord>(4) {
+      new(
+        "PE_Tab_Tps".Translate(),
+        () => SelectTab(SettingsTab.Tps),
+        () => _activeTab == SettingsTab.Tps),
+      new(
+        "PE_Tab_FpsGc".Translate(),
+        () => SelectTab(SettingsTab.FpsGc),
+        () => _activeTab == SettingsTab.FpsGc),
+      new(
+        "PE_Tab_Compat".Translate(),
+        () => SelectTab(SettingsTab.Compat),
+        () => _activeTab == SettingsTab.Compat),
+      new(
+        "PE_Tab_Experimental".Translate(),
+        () => SelectTab(SettingsTab.Experimental),
+        () => _activeTab == SettingsTab.Experimental)
+    };
+    return _tabs;
+  }
+
+  private void SelectTab(SettingsTab tab) {
+    if (_activeTab != tab) {
+      _activeTab = tab;
+      _scrollPosition = Vector2.zero;
     }
   }
 
@@ -263,7 +287,7 @@ public sealed class SettingsWindowDrawer {
     OptimizationSettings s,
     PatchModuleRegistry registry) {
     Color prev = GUI.color;
-    GUI.color = new Color(1f, 0.7f, 0.35f);
+    GUI.color = WarningColor;
     listing.Label("PE_ExperimentalWarning".Translate());
     GUI.color = prev;
     listing.Gap();

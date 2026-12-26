@@ -1,6 +1,4 @@
-using System;
-using System.Collections.Generic;
-using System.IO;
+using System.Buffers;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -11,6 +9,8 @@ namespace PerformanceEnhancer.Core.Caches;
 /// versioned XML load-time cache (OPT-GC-04).
 /// </summary>
 public static class XmlCacheManifest {
+  private const int StackBufferLimit = 512;
+
   /// <summary>
   /// Computes a lowercase hex SHA-256 hash over an ordered sequence of
   /// manifest entries (such as mod IDs, versions, relative paths, sizes,
@@ -43,9 +43,7 @@ public static class XmlCacheManifest {
     if (string.IsNullOrWhiteSpace(targetPath)) {
       throw new ArgumentException("Path required.", nameof(targetPath));
     }
-    if (payload == null) {
-      throw new ArgumentNullException(nameof(payload));
-    }
+    ArgumentNullException.ThrowIfNull(payload);
     string? dir = Path.GetDirectoryName(targetPath);
     if (!string.IsNullOrEmpty(dir)) {
       Directory.CreateDirectory(dir);
@@ -66,8 +64,23 @@ public static class XmlCacheManifest {
   }
 
   private static void AppendString(IncrementalHash hash, string value) {
-    byte[] bytes = Encoding.UTF8.GetBytes(value);
-    hash.AppendData(bytes);
-    hash.AppendData(new byte[] { 0x00 });
+    ReadOnlySpan<byte> separator = [0x00];
+    int maxBytes = Encoding.UTF8.GetMaxByteCount(value.Length);
+    if (maxBytes <= StackBufferLimit) {
+      Span<byte> stackBuf = stackalloc byte[StackBufferLimit];
+      int written = Encoding.UTF8.GetBytes(value.AsSpan(), stackBuf);
+      hash.AppendData(stackBuf[..written]);
+      hash.AppendData(separator);
+      return;
+    }
+
+    byte[] rented = ArrayPool<byte>.Shared.Rent(maxBytes);
+    try {
+      int written = Encoding.UTF8.GetBytes(value.AsSpan(), rented);
+      hash.AppendData(rented.AsSpan(0, written));
+      hash.AppendData(separator);
+    } finally {
+      ArrayPool<byte>.Shared.Return(rented);
+    }
   }
 }

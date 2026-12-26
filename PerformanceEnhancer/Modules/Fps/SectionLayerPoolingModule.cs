@@ -1,5 +1,3 @@
-using System;
-using System.Collections.Generic;
 using System.Reflection;
 using System.Reflection.Emit;
 using HarmonyLib;
@@ -16,53 +14,40 @@ namespace PerformanceEnhancer.Modules.Fps;
 /// <see cref="SectionLayer_EdgeShadows.Regenerate"/> to avoid allocating
 /// three transient arrays on every section rebuild.
 /// </summary>
-public sealed class SectionLayerPoolingModule : IPatchModule {
+public sealed class SectionLayerPoolingModule : PatchModuleBase {
   public const string ModuleId = "OPT-FPS-02";
 
-  private static bool _active;
+  private static volatile bool _active;
 
-  /// <inheritdoc />
-  public string Id => ModuleId;
-
-  /// <inheritdoc />
-  public string SettingKey =>
-    nameof(OptimizationSettings.EnableSectionLayerPooling);
-
-  /// <inheritdoc />
-  public bool RequiresRestart => true;
-
-  /// <inheritdoc />
-  public bool IsEnabled(OptimizationSettings settings) =>
-    settings.EnableSectionLayerPooling;
-
-  /// <inheritdoc />
-  public CompatDecision ResolveCompat(
-    MissileGirlState compat,
-    OptimizationSettings settings) => CompatDecision.Active;
-
-  /// <inheritdoc />
-  public PatchApplyResult Apply(
-    Harmony harmony,
-    OptimizationSettings settings) {
-    MethodInfo edgeShadows = AccessTools.Method(
-      typeof(SectionLayer_EdgeShadows),
-      nameof(SectionLayer_EdgeShadows.Regenerate),
-      Type.EmptyTypes)
-      ?? throw new MissingMethodException(
-        nameof(SectionLayer_EdgeShadows),
-        nameof(SectionLayer_EdgeShadows.Regenerate));
-
-    harmony.Patch(
-      edgeShadows,
-      transpiler: new HarmonyMethod(
-        typeof(SectionLayerPoolingModule), nameof(TranspileBoolArrays)));
-
-    _active = true;
-    return PatchApplyResult.Succeeded(this, CompatDecision.Active, 1);
+  /// <summary>Initializes the OPT-FPS-02 module descriptor.</summary>
+  public SectionLayerPoolingModule()
+    : base(
+      ModuleId,
+      nameof(OptimizationSettings.EnableSectionLayerPooling)) {
   }
 
   /// <inheritdoc />
-  public void OnWorldOrMapReset() {
+  public override bool IsEnabled(OptimizationSettings settings) =>
+    settings.EnableSectionLayerPooling;
+
+  /// <inheritdoc />
+  public override PatchApplyResult Apply(
+    Harmony harmony,
+    OptimizationSettings settings) {
+    int count = HarmonyPatchHelper.PatchRequired(
+      harmony,
+      typeof(SectionLayer_EdgeShadows),
+      nameof(SectionLayer_EdgeShadows.Regenerate),
+      Type.EmptyTypes,
+      typeof(SectionLayerPoolingModule),
+      transpiler: nameof(TranspileBoolArrays));
+
+    _active = true;
+    return PatchApplyResult.Succeeded(this, CompatDecision.Active, count);
+  }
+
+  /// <inheritdoc />
+  public override void OnWorldOrMapReset() {
     ThreadStaticArraySlots.ResetCurrentThread();
   }
 
@@ -100,30 +85,20 @@ public sealed class SectionLayerPoolingModule : IPatchModule {
 /// already guarded inside error/catch branches, so no high-frequency Prefix
 /// overhead is injected.
 /// </summary>
-public sealed class DrawStringGuardModule : IPatchModule {
+public sealed class DrawStringGuardModule : PatchModuleBase {
   public const string ModuleId = "OPT-FPS-03";
 
-  /// <inheritdoc />
-  public string Id => ModuleId;
+  /// <summary>Initializes the OPT-FPS-03 module descriptor.</summary>
+  public DrawStringGuardModule()
+    : base(ModuleId, nameof(OptimizationSettings.EnableDrawStringGuards)) {
+  }
 
   /// <inheritdoc />
-  public string SettingKey =>
-    nameof(OptimizationSettings.EnableDrawStringGuards);
-
-  /// <inheritdoc />
-  public bool RequiresRestart => true;
-
-  /// <inheritdoc />
-  public bool IsEnabled(OptimizationSettings settings) =>
+  public override bool IsEnabled(OptimizationSettings settings) =>
     settings.EnableDrawStringGuards;
 
   /// <inheritdoc />
-  public CompatDecision ResolveCompat(
-    MissileGirlState compat,
-    OptimizationSettings settings) => CompatDecision.Active;
-
-  /// <inheritdoc />
-  public PatchApplyResult Apply(
+  public override PatchApplyResult Apply(
     Harmony harmony,
     OptimizationSettings settings) {
     _ = harmony;
@@ -133,9 +108,5 @@ public sealed class DrawStringGuardModule : IPatchModule {
         CompatStatus.Active,
         "Audited: 1.7.5041 handlers are already error-branch guarded."),
       0);
-  }
-
-  /// <inheritdoc />
-  public void OnWorldOrMapReset() {
   }
 }

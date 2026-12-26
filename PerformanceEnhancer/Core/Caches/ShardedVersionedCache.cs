@@ -1,7 +1,5 @@
-using System;
-using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Threading;
 
 namespace PerformanceEnhancer.Core.Caches;
 
@@ -24,12 +22,13 @@ public sealed class ShardedVersionedCache<TKey, TValue>
     public readonly Lock Gate = new();
     public readonly Dictionary<TKey, Entry> Map;
 
-    public Shard(int initialCap, IEqualityComparer<TKey>? comparer) {
+    public Shard(int initialCap, IEqualityComparer<TKey> comparer) {
       Map = new Dictionary<TKey, Entry>(initialCap, comparer);
     }
   }
 
   private readonly Shard[] _shards;
+  private readonly IEqualityComparer<TKey> _comparer;
   private readonly int _shardMask;
   private readonly int _maxPerShard;
 
@@ -50,12 +49,13 @@ public sealed class ShardedVersionedCache<TKey, TValue>
     if (totalCapacity < shardCount) {
       throw new ArgumentOutOfRangeException(nameof(totalCapacity));
     }
+    _comparer = comparer ?? EqualityComparer<TKey>.Default;
     _shards = new Shard[shardCount];
     _shardMask = shardCount - 1;
     _maxPerShard = Math.Max(1, totalCapacity / shardCount);
     int initial = Math.Min(64, _maxPerShard);
     for (int i = 0; i < shardCount; i++) {
-      _shards[i] = new Shard(initial, comparer);
+      _shards[i] = new Shard(initial, _comparer);
     }
   }
 
@@ -79,7 +79,7 @@ public sealed class ShardedVersionedCache<TKey, TValue>
     lock (shard.Gate) {
       ref Entry entry = ref CollectionsMarshal.GetValueRefOrNullRef(
         shard.Map, key);
-      if (!System.Runtime.CompilerServices.Unsafe.IsNullRef(ref entry) &&
+      if (!Unsafe.IsNullRef(ref entry) &&
           entry.Version == expectedVersion &&
           (uint)(currentTick - entry.Tick) <= (uint)maxAgeTicks) {
         value = entry.Value;
@@ -92,7 +92,7 @@ public sealed class ShardedVersionedCache<TKey, TValue>
 
   /// <summary>
   /// Inserts or replaces a value in a single hash probe. Clears the target
-  /// shard if its capacity bound is reached.
+  /// shard only when inserting a new key past its capacity bound.
   /// </summary>
   /// <param name="key">Cache key.</param>
   /// <param name="value">Value to store.</param>
@@ -101,7 +101,15 @@ public sealed class ShardedVersionedCache<TKey, TValue>
   public void Set(TKey key, TValue value, int version, int currentTick) {
     Shard shard = GetShard(key);
     lock (shard.Gate) {
-      if (shard.Map.Count >= _maxPerShard && !shard.Map.ContainsKey(key)) {
+      if (shard.Map.Count >= _maxPerShard) {
+        ref Entry existing = ref CollectionsMarshal.GetValueRefOrNullRef(
+          shard.Map, key);
+        if (!Unsafe.IsNullRef(ref existing)) {
+          existing.Value = value;
+          existing.Version = version;
+          existing.Tick = currentTick;
+          return;
+        }
         shard.Map.Clear();
       }
       ref Entry entry = ref CollectionsMarshal.GetValueRefOrAddDefault(
@@ -124,7 +132,7 @@ public sealed class ShardedVersionedCache<TKey, TValue>
   }
 
   private Shard GetShard(TKey key) {
-    int hash = key.GetHashCode();
+    int hash = _comparer.GetHashCode(key);
     return _shards[hash & _shardMask];
   }
 }

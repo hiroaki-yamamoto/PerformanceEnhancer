@@ -1,4 +1,3 @@
-using System;
 using System.Reflection;
 using HarmonyLib;
 using PerformanceEnhancer.Core.Compat;
@@ -8,29 +7,43 @@ namespace PerformanceEnhancer.Compat;
 
 /// <summary>
 /// Detects Missile Girl (<c>vr.missilegirl</c>) and its active submodule
-/// flags once during startup using read-only checks.
+/// flags once during startup using thread-safe, read-only checks.
 /// </summary>
 public static class MissileGirlCompat {
   public const string PackageId = "vr.missilegirl";
 
+  private static readonly Lock InitGate = new();
   private static MissileGirlState _cached = MissileGirlState.NotInstalled;
-  private static bool _initialized;
+  private static int _initialized;
 
   /// <summary>
   /// Gets the cached Missile Girl detection state computed at startup.
   /// </summary>
-  public static MissileGirlState Current => _cached;
+  public static MissileGirlState Current => Volatile.Read(ref _cached);
 
   /// <summary>
   /// Performs one-time read-only detection of Missile Girl and its active
   /// submodules without mutating any foreign mod state.
   /// </summary>
+  /// <returns>Detected <see cref="MissileGirlState"/>.</returns>
   public static MissileGirlState DetectOnce() {
-    if (_initialized) {
-      return _cached;
+    if (Volatile.Read(ref _initialized) != 0) {
+      return Volatile.Read(ref _cached);
     }
-    _initialized = true;
 
+    lock (InitGate) {
+      if (_initialized != 0) {
+        return _cached;
+      }
+
+      MissileGirlState detected = DetectInternal();
+      Volatile.Write(ref _cached, detected);
+      Volatile.Write(ref _initialized, 1);
+      return detected;
+    }
+  }
+
+  private static MissileGirlState DetectInternal() {
     bool active = false;
     try {
       active = ModsConfig.IsActive(PackageId);
@@ -40,8 +53,7 @@ public static class MissileGirlCompat {
     }
 
     if (!active) {
-      _cached = MissileGirlState.NotInstalled;
-      return _cached;
+      return MissileGirlState.NotInstalled;
     }
 
     try {
@@ -57,7 +69,7 @@ public static class MissileGirlCompat {
       bool repair = ReadBool(settingsType, "RepairablePatch");
       bool drill = ReadBool(settingsType, "DeepDrillPatch");
 
-      _cached = new MissileGirlState(
+      return new MissileGirlState(
         IsInstalled: true,
         BeautyPatchActive: beauty,
         SoyuzActive: soyuz,
@@ -71,13 +83,11 @@ public static class MissileGirlCompat {
       Log.Warning(
         "[PerformanceEnhancer] Missile Girl inspection failed; assuming " +
         $"conservative compatibility mode: {ex.Message}");
-      _cached = new MissileGirlState(
+      return new MissileGirlState(
         IsInstalled: true,
         ProtonActive: true,
         GagarinActive: true);
     }
-
-    return _cached;
   }
 
   private static bool ReadBool(Type? type, string memberName) {

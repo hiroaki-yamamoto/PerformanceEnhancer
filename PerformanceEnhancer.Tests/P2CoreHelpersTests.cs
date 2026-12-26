@@ -1,4 +1,3 @@
-using System.Collections.Generic;
 using PerformanceEnhancer.Core.Collections;
 using Xunit;
 
@@ -10,7 +9,8 @@ public sealed class P2CoreHelpersTests {
     var items = new List<(string Name, float Weight)> {
       ("zero", 0f),
       ("low", 1f),
-      ("high", 3f)
+      ("high", 3f),
+      ("tailZero", 0f)
     };
 
     bool ok1 = ZeroAllocHelpers.TryRandomByWeight(
@@ -28,6 +28,15 @@ public sealed class P2CoreHelpersTests {
       out var pick2);
     Assert.True(ok2);
     Assert.Equal("high", pick2.Name);
+
+    // Rounding past totalWeight must still select the last positive item.
+    bool okEdge = ZeroAllocHelpers.TryRandomByWeight(
+      items,
+      static x => x.Weight,
+      static () => 1.01f,
+      out var pickEdge);
+    Assert.True(okEdge);
+    Assert.Equal("high", pickEdge.Name);
 
     bool okEmpty = ZeroAllocHelpers.TryRandomByWeight(
       new List<(string, float)>(),

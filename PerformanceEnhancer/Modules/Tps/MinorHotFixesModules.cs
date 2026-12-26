@@ -1,13 +1,10 @@
-using System;
 using System.Collections.Concurrent;
-using System.Collections.Generic;
-using System.Reflection;
 using System.Runtime.CompilerServices;
-using System.Threading;
 using HarmonyLib;
 using PerformanceEnhancer.Core.Caches;
 using PerformanceEnhancer.Core.Compat;
 using PerformanceEnhancer.Core.Diagnostics;
+using PerformanceEnhancer.Core.Pools;
 using PerformanceEnhancer.Settings;
 using RimWorld;
 using Verse;
@@ -20,53 +17,42 @@ namespace PerformanceEnhancer.Modules.Tps;
 /// dictionaries when a building is not repairable or lacks hit points.
 /// Supersedes Missile Girl's repairable patch.
 /// </summary>
-public sealed class RepairableEarlyExitModule : IPatchModule {
+public sealed class RepairableEarlyExitModule : PatchModuleBase {
   public const string ModuleId = "OPT-TPS-10a";
 
-  private static bool _active;
+  private static volatile bool _active;
+
+  /// <summary>Initializes the OPT-TPS-10a module descriptor.</summary>
+  public RepairableEarlyExitModule()
+    : base(
+      ModuleId,
+      nameof(OptimizationSettings.EnableRepairableEarlyExit)) {
+  }
 
   /// <inheritdoc />
-  public string Id => ModuleId;
-
-  /// <inheritdoc />
-  public string SettingKey =>
-    nameof(OptimizationSettings.EnableRepairableEarlyExit);
-
-  /// <inheritdoc />
-  public bool RequiresRestart => true;
-
-  /// <inheritdoc />
-  public bool IsEnabled(OptimizationSettings settings) =>
+  public override bool IsEnabled(OptimizationSettings settings) =>
     settings.EnableRepairableEarlyExit;
 
   /// <inheritdoc />
-  public CompatDecision ResolveCompat(
+  public override CompatDecision ResolveCompat(
     MissileGirlState compat,
     OptimizationSettings settings) =>
     compat.ResolveSupersede(compat.RepairPatchActive, "repairable patch");
 
   /// <inheritdoc />
-  public PatchApplyResult Apply(
+  public override PatchApplyResult Apply(
     Harmony harmony,
     OptimizationSettings settings) {
-    MethodInfo update = AccessTools.Method(
+    int count = HarmonyPatchHelper.PatchRequired(
+      harmony,
       typeof(ListerBuildingsRepairable),
       "UpdateBuilding",
-      new[] { typeof(Building) })
-      ?? throw new MissingMethodException(
-        nameof(ListerBuildingsRepairable), "UpdateBuilding");
-
-    harmony.Patch(
-      update,
-      prefix: new HarmonyMethod(
-        typeof(RepairableEarlyExitModule), nameof(PrefixUpdateBuilding)));
+      new[] { typeof(Building) },
+      typeof(RepairableEarlyExitModule),
+      prefix: nameof(PrefixUpdateBuilding));
 
     _active = true;
-    return PatchApplyResult.Succeeded(this, CompatDecision.Active, 1);
-  }
-
-  /// <inheritdoc />
-  public void OnWorldOrMapReset() {
+    return PatchApplyResult.Succeeded(this, CompatDecision.Active, count);
   }
 
   private static bool PrefixUpdateBuilding(Building b) {
@@ -92,60 +78,51 @@ public sealed class RepairableEarlyExitModule : IPatchModule {
 /// for <see cref="CompDeepDrill.CanDrillNow"/>. Supersedes Missile Girl's
 /// deep drill patch.
 /// </summary>
-public sealed class DeepDrillFastPathModule : IPatchModule {
+public sealed class DeepDrillFastPathModule : PatchModuleBase {
   public const string ModuleId = "OPT-TPS-10b";
 
   private static readonly ConditionalWeakTable<Map,
     ConcurrentDictionary<int, bool>> BaseResourceCache = new();
   private static AccessTools.FieldRef<CompDeepDrill, CompPowerTrader>?
     _powerRef;
-  private static bool _active;
+  private static volatile bool _active;
+
+  /// <summary>Initializes the OPT-TPS-10b module descriptor.</summary>
+  public DeepDrillFastPathModule()
+    : base(ModuleId, nameof(OptimizationSettings.EnableDeepDrillFastPath)) {
+  }
 
   /// <inheritdoc />
-  public string Id => ModuleId;
-
-  /// <inheritdoc />
-  public string SettingKey =>
-    nameof(OptimizationSettings.EnableDeepDrillFastPath);
-
-  /// <inheritdoc />
-  public bool RequiresRestart => true;
-
-  /// <inheritdoc />
-  public bool IsEnabled(OptimizationSettings settings) =>
+  public override bool IsEnabled(OptimizationSettings settings) =>
     settings.EnableDeepDrillFastPath;
 
   /// <inheritdoc />
-  public CompatDecision ResolveCompat(
+  public override CompatDecision ResolveCompat(
     MissileGirlState compat,
     OptimizationSettings settings) =>
     compat.ResolveSupersede(compat.DeepDrillPatchActive, "deep drill patch");
 
   /// <inheritdoc />
-  public PatchApplyResult Apply(
+  public override PatchApplyResult Apply(
     Harmony harmony,
     OptimizationSettings settings) {
     _powerRef = AccessTools.FieldRefAccess<CompDeepDrill, CompPowerTrader>(
       "powerComp");
 
-    MethodInfo canDrill = AccessTools.Method(
+    int count = HarmonyPatchHelper.PatchRequired(
+      harmony,
       typeof(CompDeepDrill),
       nameof(CompDeepDrill.CanDrillNow),
-      Type.EmptyTypes)
-      ?? throw new MissingMethodException(
-        nameof(CompDeepDrill), nameof(CompDeepDrill.CanDrillNow));
-
-    harmony.Patch(
-      canDrill,
-      prefix: new HarmonyMethod(
-        typeof(DeepDrillFastPathModule), nameof(PrefixCanDrillNow)));
+      Type.EmptyTypes,
+      typeof(DeepDrillFastPathModule),
+      prefix: nameof(PrefixCanDrillNow));
 
     _active = true;
-    return PatchApplyResult.Succeeded(this, CompatDecision.Active, 1);
+    return PatchApplyResult.Succeeded(this, CompatDecision.Active, count);
   }
 
   /// <inheritdoc />
-  public void OnWorldOrMapReset() {
+  public override void OnWorldOrMapReset() {
     BaseResourceCache.Clear();
   }
 
@@ -185,71 +162,58 @@ public sealed class DeepDrillFastPathModule : IPatchModule {
 /// OPT-TPS-10c: Caches hungry baby and patient lists once per simulation tick
 /// per map using immutable <see cref="SnapshotSlot{TSnapshot}"/> snapshots.
 /// </summary>
-public sealed class HungryPawnTickCacheModule : IPatchModule {
+public sealed class HungryPawnTickCacheModule : PatchModuleBase {
   public const string ModuleId = "OPT-TPS-10c";
 
   private static readonly ConditionalWeakTable<Map, SnapshotSlot<Thing[]>>
     BabyCache = new();
   private static readonly ConditionalWeakTable<Map, SnapshotSlot<Thing[]>>
     PatientCache = new();
-  private static bool _active;
+  private static volatile bool _active;
+
+  /// <summary>Initializes the OPT-TPS-10c module descriptor.</summary>
+  public HungryPawnTickCacheModule()
+    : base(
+      ModuleId,
+      nameof(OptimizationSettings.EnableHungryPawnTickCache)) {
+  }
 
   /// <inheritdoc />
-  public string Id => ModuleId;
-
-  /// <inheritdoc />
-  public string SettingKey =>
-    nameof(OptimizationSettings.EnableHungryPawnTickCache);
-
-  /// <inheritdoc />
-  public bool RequiresRestart => true;
-
-  /// <inheritdoc />
-  public bool IsEnabled(OptimizationSettings settings) =>
+  public override bool IsEnabled(OptimizationSettings settings) =>
     settings.EnableHungryPawnTickCache;
 
   /// <inheritdoc />
-  public CompatDecision ResolveCompat(
-    MissileGirlState compat,
-    OptimizationSettings settings) => CompatDecision.Active;
-
-  /// <inheritdoc />
-  public PatchApplyResult Apply(
+  public override PatchApplyResult Apply(
     Harmony harmony,
     OptimizationSettings settings) {
+    Type patch = typeof(HungryPawnTickCacheModule);
+    Type[] args = { typeof(Pawn) };
     int count = 0;
-    MethodInfo? baby = AccessTools.Method(
+
+    count += HarmonyPatchHelper.PatchOptional(
+      harmony,
       typeof(WorkGiver_FeedBabyManually),
       nameof(WorkGiver_FeedBabyManually.PotentialWorkThingsGlobal),
-      new[] { typeof(Pawn) });
-    if (baby != null) {
-      harmony.Patch(
-        baby,
-        prefix: new HarmonyMethod(
-          typeof(HungryPawnTickCacheModule), nameof(PrefixBaby)),
-        postfix: new HarmonyMethod(
-          typeof(HungryPawnTickCacheModule), nameof(PostfixBaby)));
-      count++;
-    }
-    MethodInfo? patient = AccessTools.Method(
+      args,
+      patch,
+      prefix: nameof(PrefixBaby),
+      postfix: nameof(PostfixBaby));
+
+    count += HarmonyPatchHelper.PatchOptional(
+      harmony,
       typeof(WorkGiver_FeedPatient),
       nameof(WorkGiver_FeedPatient.PotentialWorkThingsGlobal),
-      new[] { typeof(Pawn) });
-    if (patient != null) {
-      harmony.Patch(
-        patient,
-        prefix: new HarmonyMethod(
-          typeof(HungryPawnTickCacheModule), nameof(PrefixPatient)),
-        postfix: new HarmonyMethod(
-          typeof(HungryPawnTickCacheModule), nameof(PostfixPatient)));
-      count++;
-    }
+      args,
+      patch,
+      prefix: nameof(PrefixPatient),
+      postfix: nameof(PostfixPatient));
+
     _active = true;
     return PatchApplyResult.Succeeded(this, CompatDecision.Active, count);
   }
 
   /// <inheritdoc />
-  public void OnWorldOrMapReset() {
+  public override void OnWorldOrMapReset() {
     BabyCache.Clear();
     PatientCache.Clear();
   }
@@ -309,11 +273,20 @@ public sealed class HungryPawnTickCacheModule : IPatchModule {
     if (!shouldStore || pawn?.Map == null || result == null) {
       return;
     }
-    var list = new List<Thing>();
-    foreach (Thing t in result) {
-      list.Add(t);
+    Thing[] snap;
+    if (result is ICollection<Thing> collection && collection.Count == 0) {
+      snap = Array.Empty<Thing>();
+    } else {
+      List<Thing> list = ThreadStaticLists<Thing>.Rent();
+      try {
+        foreach (Thing t in result) {
+          list.Add(t);
+        }
+        snap = list.Count == 0 ? Array.Empty<Thing>() : list.ToArray();
+      } finally {
+        ThreadStaticLists<Thing>.Return(list);
+      }
     }
-    Thing[] snap = list.Count == 0 ? Array.Empty<Thing>() : list.ToArray();
     int tick = Find.TickManager?.TicksGame ?? 0;
     table.GetOrCreateValue(pawn.Map).Set(tick, snap);
     result = snap;
@@ -325,30 +298,22 @@ public sealed class HungryPawnTickCacheModule : IPatchModule {
 /// for container pawn caching; awaiting safe holder-ownership hooks in a
 /// follow-up release.
 /// </summary>
-public sealed class ContainerPawnCacheModule : IPatchModule {
+public sealed class ContainerPawnCacheModule : PatchModuleBase {
   public const string ModuleId = "OPT-TPS-10d";
 
-  /// <inheritdoc />
-  public string Id => ModuleId;
+  /// <summary>Initializes the OPT-TPS-10d module descriptor.</summary>
+  public ContainerPawnCacheModule()
+    : base(
+      ModuleId,
+      nameof(OptimizationSettings.EnableContainerPawnCache)) {
+  }
 
   /// <inheritdoc />
-  public string SettingKey =>
-    nameof(OptimizationSettings.EnableContainerPawnCache);
-
-  /// <inheritdoc />
-  public bool RequiresRestart => true;
-
-  /// <inheritdoc />
-  public bool IsEnabled(OptimizationSettings settings) =>
+  public override bool IsEnabled(OptimizationSettings settings) =>
     settings.EnableContainerPawnCache;
 
   /// <inheritdoc />
-  public CompatDecision ResolveCompat(
-    MissileGirlState compat,
-    OptimizationSettings settings) => CompatDecision.Active;
-
-  /// <inheritdoc />
-  public PatchApplyResult Apply(
+  public override PatchApplyResult Apply(
     Harmony harmony,
     OptimizationSettings settings) {
     _ = harmony;
@@ -358,10 +323,6 @@ public sealed class ContainerPawnCacheModule : IPatchModule {
         CompatStatus.Active,
         "Reserved hook: no risky patches injected in this phase."),
       0);
-  }
-
-  /// <inheritdoc />
-  public void OnWorldOrMapReset() {
   }
 }
 
@@ -369,30 +330,22 @@ public sealed class ContainerPawnCacheModule : IPatchModule {
 /// OPT-TPS-10e: Placeholder module honoring the independent setting toggle
 /// for faction animal/mech sub-lists; awaiting safe faction lifecycle hooks.
 /// </summary>
-public sealed class FactionPawnTypeCacheModule : IPatchModule {
+public sealed class FactionPawnTypeCacheModule : PatchModuleBase {
   public const string ModuleId = "OPT-TPS-10e";
 
-  /// <inheritdoc />
-  public string Id => ModuleId;
+  /// <summary>Initializes the OPT-TPS-10e module descriptor.</summary>
+  public FactionPawnTypeCacheModule()
+    : base(
+      ModuleId,
+      nameof(OptimizationSettings.EnableFactionPawnTypeCache)) {
+  }
 
   /// <inheritdoc />
-  public string SettingKey =>
-    nameof(OptimizationSettings.EnableFactionPawnTypeCache);
-
-  /// <inheritdoc />
-  public bool RequiresRestart => true;
-
-  /// <inheritdoc />
-  public bool IsEnabled(OptimizationSettings settings) =>
+  public override bool IsEnabled(OptimizationSettings settings) =>
     settings.EnableFactionPawnTypeCache;
 
   /// <inheritdoc />
-  public CompatDecision ResolveCompat(
-    MissileGirlState compat,
-    OptimizationSettings settings) => CompatDecision.Active;
-
-  /// <inheritdoc />
-  public PatchApplyResult Apply(
+  public override PatchApplyResult Apply(
     Harmony harmony,
     OptimizationSettings settings) {
     _ = harmony;
@@ -402,10 +355,6 @@ public sealed class FactionPawnTypeCacheModule : IPatchModule {
         CompatStatus.Active,
         "Reserved hook: no risky patches injected in this phase."),
       0);
-  }
-
-  /// <inheritdoc />
-  public void OnWorldOrMapReset() {
   }
 }
 
@@ -414,30 +363,22 @@ public sealed class FactionPawnTypeCacheModule : IPatchModule {
 /// <see cref="TickList.Tick"/>. In RimWorld 1.7.5041 those handlers reside
 /// inside exception blocks, so no high-frequency Prefix overhead is added.
 /// </summary>
-public sealed class HotPathDiagnosticGuardsModule : IPatchModule {
+public sealed class HotPathDiagnosticGuardsModule : PatchModuleBase {
   public const string ModuleId = "OPT-TPS-10f";
 
-  /// <inheritdoc />
-  public string Id => ModuleId;
+  /// <summary>Initializes the OPT-TPS-10f module descriptor.</summary>
+  public HotPathDiagnosticGuardsModule()
+    : base(
+      ModuleId,
+      nameof(OptimizationSettings.EnableHotPathDiagnosticGuards)) {
+  }
 
   /// <inheritdoc />
-  public string SettingKey =>
-    nameof(OptimizationSettings.EnableHotPathDiagnosticGuards);
-
-  /// <inheritdoc />
-  public bool RequiresRestart => true;
-
-  /// <inheritdoc />
-  public bool IsEnabled(OptimizationSettings settings) =>
+  public override bool IsEnabled(OptimizationSettings settings) =>
     settings.EnableHotPathDiagnosticGuards;
 
   /// <inheritdoc />
-  public CompatDecision ResolveCompat(
-    MissileGirlState compat,
-    OptimizationSettings settings) => CompatDecision.Active;
-
-  /// <inheritdoc />
-  public PatchApplyResult Apply(
+  public override PatchApplyResult Apply(
     Harmony harmony,
     OptimizationSettings settings) {
     _ = harmony;
@@ -447,9 +388,5 @@ public sealed class HotPathDiagnosticGuardsModule : IPatchModule {
         CompatStatus.Active,
         "Audited: 1.7.5041 TickList formatting is exception-guarded."),
       0);
-  }
-
-  /// <inheritdoc />
-  public void OnWorldOrMapReset() {
   }
 }

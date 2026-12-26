@@ -1,6 +1,3 @@
-using System;
-using System.Collections.Generic;
-using System.Reflection;
 using HarmonyLib;
 using PerformanceEnhancer.Core.Compat;
 using PerformanceEnhancer.Core.Diagnostics;
@@ -17,39 +14,31 @@ namespace PerformanceEnhancer.Modules.Tps;
 /// <see cref="WorkGiver_DoBill"/> ingredient search without altering
 /// vanilla job or reachability semantics.
 /// </summary>
-public sealed class WorkSearchReorderModule : IPatchModule {
+public sealed class WorkSearchReorderModule : PatchModuleBase {
   public const string ModuleId = "OPT-TPS-05";
 
   private static AccessTools.FieldRef<Reachability, Map>? _mapRef;
-  private static bool _active;
+  private static volatile bool _active;
+
+  /// <summary>Initializes the OPT-TPS-05 module descriptor.</summary>
+  public WorkSearchReorderModule()
+    : base(ModuleId, nameof(OptimizationSettings.EnableWorkSearchReorder)) {
+  }
 
   /// <inheritdoc />
-  public string Id => ModuleId;
-
-  /// <inheritdoc />
-  public string SettingKey =>
-    nameof(OptimizationSettings.EnableWorkSearchReorder);
-
-  /// <inheritdoc />
-  public bool RequiresRestart => true;
-
-  /// <inheritdoc />
-  public bool IsEnabled(OptimizationSettings settings) =>
+  public override bool IsEnabled(OptimizationSettings settings) =>
     settings.EnableWorkSearchReorder;
 
   /// <inheritdoc />
-  public CompatDecision ResolveCompat(
-    MissileGirlState compat,
-    OptimizationSettings settings) => CompatDecision.Active;
-
-  /// <inheritdoc />
-  public PatchApplyResult Apply(
+  public override PatchApplyResult Apply(
     Harmony harmony,
     OptimizationSettings settings) {
     _mapRef = AccessTools.FieldRefAccess<Reachability, Map>("map");
+    Type patch = typeof(WorkSearchReorderModule);
     int count = 0;
 
-    MethodInfo canReach = AccessTools.Method(
+    count += HarmonyPatchHelper.PatchRequired(
+      harmony,
       typeof(Reachability),
       nameof(Reachability.CanReach),
       new[] {
@@ -57,17 +46,12 @@ public sealed class WorkSearchReorderModule : IPatchModule {
         typeof(LocalTargetInfo),
         typeof(PathEndMode),
         typeof(TraverseParms)
-      })
-      ?? throw new MissingMethodException(
-        nameof(Reachability), nameof(Reachability.CanReach));
+      },
+      patch,
+      prefix: nameof(PrefixCanReach));
 
-    harmony.Patch(
-      canReach,
-      prefix: new HarmonyMethod(
-        typeof(WorkSearchReorderModule), nameof(PrefixCanReach)));
-    count++;
-
-    MethodInfo? doBillHelper = AccessTools.Method(
+    count += HarmonyPatchHelper.PatchOptional(
+      harmony,
       typeof(WorkGiver_DoBill),
       "TryFindBestIngredientsHelper",
       new[] {
@@ -78,22 +62,12 @@ public sealed class WorkSearchReorderModule : IPatchModule {
         typeof(Thing),
         typeof(List<ThingCount>),
         typeof(float)
-      });
-    if (doBillHelper != null) {
-      harmony.Patch(
-        doBillHelper,
-        prefix: new HarmonyMethod(
-          typeof(WorkSearchReorderModule), nameof(PrefixDoBillHelper)));
-      count++;
-    }
+      },
+      patch,
+      prefix: nameof(PrefixDoBillHelper));
 
     _active = true;
     return PatchApplyResult.Succeeded(this, CompatDecision.Active, count);
-  }
-
-  /// <inheritdoc />
-  public void OnWorldOrMapReset() {
-    // Stateless fast-exit module.
   }
 
   private static bool PrefixCanReach(

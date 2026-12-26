@@ -1,5 +1,3 @@
-using System;
-
 namespace PerformanceEnhancer.Core.Settings;
 
 /// <summary>

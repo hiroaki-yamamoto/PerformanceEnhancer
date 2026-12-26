@@ -1,5 +1,3 @@
-using System;
-using System.Reflection;
 using HarmonyLib;
 using PerformanceEnhancer.Compat;
 using PerformanceEnhancer.Core.Compat;
@@ -86,23 +84,20 @@ public static class PatchBootstrap {
   }
 
   private static void HookLifecycleResets(Harmony harmony) {
-    MethodInfo? clearCaches = AccessTools.Method(
-      typeof(Game), nameof(Game.ClearCaches));
-    if (clearCaches != null) {
-      harmony.Patch(
-        clearCaches,
-        postfix: new HarmonyMethod(
-          typeof(PatchBootstrap), nameof(OnReset)));
-    }
-    MethodInfo? removeMap = AccessTools.Method(
-      typeof(Game), nameof(Game.DeinitAndRemoveMap),
-      new[] { typeof(Map), typeof(bool) });
-    if (removeMap != null) {
-      harmony.Patch(
-        removeMap,
-        postfix: new HarmonyMethod(
-          typeof(PatchBootstrap), nameof(OnReset)));
-    }
+    HarmonyPatchHelper.PatchOptional(
+      harmony,
+      typeof(Game),
+      nameof(Game.ClearCaches),
+      null,
+      typeof(PatchBootstrap),
+      postfix: nameof(OnReset));
+    HarmonyPatchHelper.PatchOptional(
+      harmony,
+      typeof(Game),
+      nameof(Game.DeinitAndRemoveMap),
+      new[] { typeof(Map), typeof(bool) },
+      typeof(PatchBootstrap),
+      postfix: nameof(OnReset));
   }
 
   private static void OnReset() {

@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Threading;
 
 namespace PerformanceEnhancer.Core.Diagnostics;
 
@@ -65,20 +64,18 @@ public static class ModuleDiagnostics {
   /// <summary>
   /// Captures a point-in-time snapshot of all recorded module counters.
   /// </summary>
-  /// <returns>Array of snapshots sorted by insertion enumeration.</returns>
+  /// <returns>Array of snapshots covering every active counter.</returns>
   public static ModuleSnapshot[] Snapshot() {
-    var result = new ModuleSnapshot[_counters.Count];
-    int idx = 0;
-    foreach (var kvp in _counters) {
-      if (idx >= result.Length) {
-        break;
-      }
-      result[idx++] = new ModuleSnapshot(
+    var result = new List<ModuleSnapshot>(_counters.Count);
+    foreach (KeyValuePair<string, CounterPair> kvp in _counters) {
+      result.Add(new ModuleSnapshot(
         kvp.Key,
         Volatile.Read(ref kvp.Value.Hits),
-        Volatile.Read(ref kvp.Value.Misses));
+        Volatile.Read(ref kvp.Value.Misses)));
     }
-    return idx == result.Length ? result : result[..idx];
+    return result.Count == 0
+      ? Array.Empty<ModuleSnapshot>()
+      : result.ToArray();
   }
 
   /// <summary>

@@ -1,4 +1,3 @@
-using System.Threading.Tasks;
 using PerformanceEnhancer.Core.Caches;
 using PerformanceEnhancer.Core.Diagnostics;
 using PerformanceEnhancer.Core.Lifecycle;
@@ -22,19 +21,27 @@ public sealed class SnapshotAndLruTests {
   }
 
   [Fact]
-  public void BoundedLruEvictsLeastRecentlyUsedDeterministically() {
+  public void BoundedLruEvictsLeastRecentlyUsedAndReusesNodes() {
     var cache = new BoundedLruCache<string, int>(2);
     cache.Set("a", 1);
     cache.Set("b", 2);
     Assert.True(cache.TryGet("a", out int va));
     Assert.Equal(1, va);
 
-    cache.Set("c", 3); // evicts "b"
+    cache.Set("c", 3); // evicts "b" and reuses node
     Assert.False(cache.TryGet("b", out _));
     Assert.True(cache.TryGet("a", out _));
     Assert.True(cache.TryGet("c", out int vc));
     Assert.Equal(3, vc);
     Assert.Equal(2, cache.Count);
+
+    cache.Set("a", 10); // update existing key promotes to MRU
+    cache.Set("d", 4);  // evicts "c"
+    Assert.False(cache.TryGet("c", out _));
+    Assert.True(cache.TryGet("a", out int updatedA));
+    Assert.Equal(10, updatedA);
+    Assert.True(cache.TryGet("d", out int vd));
+    Assert.Equal(4, vd);
   }
 
   [Fact]
