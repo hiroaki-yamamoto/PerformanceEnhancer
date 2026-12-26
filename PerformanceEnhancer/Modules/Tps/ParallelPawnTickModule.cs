@@ -78,7 +78,11 @@ public sealed class ParallelPawnTickModule : PatchModuleBase {
     "PawnPathPool",
     "Selector",
     "Pawn_CarryTracker",
-    "ListerMergeables"
+    "ListerMergeables",
+    "TaleManager",
+    "SimplePool",
+    "Pawn_RelationsTracker",
+    "PickUpAndHaul"
   };
 
   /// <summary>

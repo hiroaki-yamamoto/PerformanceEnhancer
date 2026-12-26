@@ -14,33 +14,26 @@ namespace PerformanceEnhancer.Modules.Tps;
 /// on a single branch with zero locking or queuing overhead.
 /// </summary>
 internal static partial class ParallelHazardGuards {
-  // Strict lock hierarchy to prevent deadlocks:
-  //   1. JobStartLock (reentrant; Pawn_JobTracker.TryFindAndStartJob
-  //      serializes singleton WorkGivers and CanReserve->Reserve atomicity)
-  //   2. PathFinderLock (never acquires JobStartLock)
-  //   3. ThoughtStripes (per-handler striped lock; thought workers query
-  //      MapPawns, PawnsFinder, Reachability, and ReservationManager)
-  //   4. MapMutationLock (reentrant; covers map/grid/lister/reservation/
-  //      reachability/regionTraverser/room/mapPawns/pawnsFinder/doBill/
-  //      genPlace/attackTargetsCache/dijkstra/phantomWallSight)
-  //   Leaf locks (never call back into levels 1-4):
-  //     JobPoolLock, TickListLock, ThingOwnerLock, MapDrawerLock,
-  //     WealthLock, RenderTreeLock, BattleLogLock, PathPoolLock,
-  //     MvcfManagedVerbLock, LoopGuardReportedLock.
-  private static readonly Lock JobStartLock = new();
-  private static readonly Lock PathFinderLock = new();
-  private static readonly Lock MapMutationLock = new();
+  // Strict two-level lock hierarchy to eliminate AB-BA deadlocks:
+  //   1. SimulationLock (reentrant; unifies JobStartLock, PathFinderLock,
+  //      ThoughtStripes, MapMutationLock, WealthLock, ThingOwnerLock,
+  //      PathPoolLock, RenderTreeLock, and MvcfManagedVerbLock because
+  //      RimWorld's call graph contains mutual cycles across them, e.g.
+  //      ReservationManager.Reserve -> EndCurrentJob -> TryFindAndStartJob,
+  //      GenSpawn.Spawn -> TryRecoverFromUnwalkablePosition ->
+  //      PathFinder.PushRequest, Room.Notify_RoomShapeChanged ->
+  //      MemoryThoughtHandler.RemoveMemory, WealthWatcher.ForceRecount ->
+  //      MapPawns/ThingOwnerUtility, PawnPathPool.GetPath -> MapPawns, and
+  //      SituationalThoughtHandler -> MemoryThoughtHandler across stripes).
+  //   2. Pure leaf locks (never call back into SimulationLock):
+  //      JobPoolLock, TickListLock, MapDrawerLock, BattleLogLock,
+  //      LoopGuardReportedLock.
+  private static readonly Lock SimulationLock = new();
   private static readonly Lock JobPoolLock = new();
   private static readonly Lock TickListLock = new();
-  private static readonly Lock ThingOwnerLock = new();
   private static readonly Lock MapDrawerLock = new();
-  private static readonly Lock WealthLock = new();
-  private static readonly Lock RenderTreeLock = new();
   private static readonly Lock BattleLogLock = new();
-  private static readonly Lock PathPoolLock = new();
-  private static readonly Lock MvcfManagedVerbLock = new();
   private static readonly Lock LoopGuardReportedLock = new();
-  private static readonly KeyedLockStripes ThoughtStripes = new(64);
 
   private static bool _defAssetsPreloaded;
 
@@ -63,6 +56,7 @@ internal static partial class ParallelHazardGuards {
     count += PatchMapAndPathSafety(harmony);
     count += PatchJobAndResourceSafety(harmony);
     count += PatchAllScratchBuffers(harmony);
+    count += PatchSimplePoolSafety(harmony);
     count += PatchForeignModSafety(harmony);
     return count;
   }
@@ -172,7 +166,7 @@ internal static partial class ParallelHazardGuards {
       prefix: prefix, finalizer: finalizer);
   }
 
-  private static int PatchWrappedMapMutation(
+  private static int PatchWrappedSimulationLock(
     Harmony harmony,
     Type target,
     string name,
@@ -183,13 +177,13 @@ internal static partial class ParallelHazardGuards {
       name,
       args,
       typeof(ParallelHazardGuards),
-      prefix: nameof(EnterMapMutationLock),
-      finalizer: nameof(ExitMapMutationLock),
+      prefix: nameof(EnterSimulationLock),
+      finalizer: nameof(ExitSimulationLock),
       prefixPriority: Priority.First,
       finalizerPriority: Priority.Last);
   }
 
-  private static int PatchAllWrappedMapMutation(
+  private static int PatchAllWrappedSimulationLock(
     Harmony harmony,
     Type target,
     string name) {
@@ -198,56 +192,26 @@ internal static partial class ParallelHazardGuards {
       target,
       name,
       typeof(ParallelHazardGuards),
-      prefix: nameof(EnterMapMutationLock),
-      finalizer: nameof(ExitMapMutationLock),
+      prefix: nameof(EnterSimulationLock),
+      finalizer: nameof(ExitSimulationLock),
       prefixPriority: Priority.First,
       finalizerPriority: Priority.Last);
   }
 
   // ---- Exception-safe lock/unlock handler pairs ----
 
-  private static void EnterJobStartLock(out bool __state) {
+  private static void EnterSimulationLock(out bool __state) {
     if (ParallelTickContext.IsWorkerThread) {
-      JobStartLock.Enter();
+      SimulationLock.Enter();
       __state = true;
       return;
     }
     __state = false;
   }
 
-  private static void ExitJobStartLock(bool __state) {
+  private static void ExitSimulationLock(bool __state) {
     if (__state) {
-      JobStartLock.Exit();
-    }
-  }
-
-  private static void EnterPathFinderLock(out bool __state) {
-    if (ParallelTickContext.IsWorkerThread) {
-      PathFinderLock.Enter();
-      __state = true;
-      return;
-    }
-    __state = false;
-  }
-
-  private static void ExitPathFinderLock(bool __state) {
-    if (__state) {
-      PathFinderLock.Exit();
-    }
-  }
-
-  private static void EnterMapMutationLock(out bool __state) {
-    if (ParallelTickContext.IsWorkerThread) {
-      MapMutationLock.Enter();
-      __state = true;
-      return;
-    }
-    __state = false;
-  }
-
-  private static void ExitMapMutationLock(bool __state) {
-    if (__state) {
-      MapMutationLock.Exit();
+      SimulationLock.Exit();
     }
   }
 
@@ -281,21 +245,6 @@ internal static partial class ParallelHazardGuards {
     }
   }
 
-  private static void EnterThingOwnerLock(out bool __state) {
-    if (ParallelTickContext.IsWorkerThread) {
-      ThingOwnerLock.Enter();
-      __state = true;
-      return;
-    }
-    __state = false;
-  }
-
-  private static void ExitThingOwnerLock(bool __state) {
-    if (__state) {
-      ThingOwnerLock.Exit();
-    }
-  }
-
   private static void EnterMapDrawerLock(out bool __state) {
     if (ParallelTickContext.IsWorkerThread) {
       MapDrawerLock.Enter();
@@ -308,36 +257,6 @@ internal static partial class ParallelHazardGuards {
   private static void ExitMapDrawerLock(bool __state) {
     if (__state) {
       MapDrawerLock.Exit();
-    }
-  }
-
-  private static void EnterWealthLock(out bool __state) {
-    if (ParallelTickContext.IsWorkerThread) {
-      WealthLock.Enter();
-      __state = true;
-      return;
-    }
-    __state = false;
-  }
-
-  private static void ExitWealthLock(bool __state) {
-    if (__state) {
-      WealthLock.Exit();
-    }
-  }
-
-  private static void EnterRenderTreeLock(out bool __state) {
-    if (ParallelTickContext.IsWorkerThread) {
-      RenderTreeLock.Enter();
-      __state = true;
-      return;
-    }
-    __state = false;
-  }
-
-  private static void ExitRenderTreeLock(bool __state) {
-    if (__state) {
-      RenderTreeLock.Exit();
     }
   }
 
@@ -354,35 +273,5 @@ internal static partial class ParallelHazardGuards {
     if (__state) {
       BattleLogLock.Exit();
     }
-  }
-
-  private static void EnterPathPoolLock(out bool __state) {
-    if (ParallelTickContext.IsWorkerThread) {
-      PathPoolLock.Enter();
-      __state = true;
-      return;
-    }
-    __state = false;
-  }
-
-  private static void ExitPathPoolLock(bool __state) {
-    if (__state) {
-      PathPoolLock.Exit();
-    }
-  }
-
-  private static void EnterThoughtStripe(
-    object __instance, out Lock? __state) {
-    if (ParallelTickContext.IsWorkerThread && __instance != null) {
-      Lock stripe = ThoughtStripes.GetLock(__instance);
-      stripe.Enter();
-      __state = stripe;
-      return;
-    }
-    __state = null;
-  }
-
-  private static void ExitThoughtStripe(Lock? __state) {
-    __state?.Exit();
   }
 }

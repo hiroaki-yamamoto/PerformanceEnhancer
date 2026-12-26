@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Collections.Frozen;
 using System.Reflection;
 using System.Reflection.Emit;
@@ -30,6 +31,7 @@ internal static partial class ParallelHazardGuards {
   private static List<Thought>? _vanillaThTmpTotalMood;
   private static List<ISocialThought>? _vanillaThTmpSocial;
   private static List<ISocialThought>? _vanillaThTmpTotalOpinion;
+  private static List<ISocialThought>? _vanillaPrtTmpSocial;
   private static List<IAttackTarget>? _vanillaAtfTmpTargets;
   private static List<Pair<IAttackTarget, float>>? _vanillaAtfAvailShooting;
   private static List<float>? _vanillaAtfTmpScores;
@@ -76,6 +78,8 @@ internal static partial class ParallelHazardGuards {
   private static List<ISocialThought>? _workerThTmpSocial;
   [ThreadStatic]
   private static List<ISocialThought>? _workerThTmpTotalOpinion;
+  [ThreadStatic]
+  private static List<ISocialThought>? _workerPrtTmpSocial;
   [ThreadStatic]
   private static List<IAttackTarget>? _workerAtfTmpTargets;
   [ThreadStatic]
@@ -162,6 +166,11 @@ internal static partial class ParallelHazardGuards {
     TryBindScratch<List<ISocialThought>>(
       th, "tmpTotalOpinionOffsetThoughts", ref _vanillaThTmpTotalOpinion,
       nameof(GetThTmpTotalOpinion), builder);
+
+    Type prt = typeof(Pawn_RelationsTracker);
+    TryBindScratch<List<ISocialThought>>(
+      prt, "tmpSocialThoughts", ref _vanillaPrtTmpSocial,
+      nameof(GetPrtTmpSocial), builder);
 
     Type sru = typeof(SpouseRelationUtility);
     TryBindScratch<List<Pawn>>(
@@ -286,6 +295,8 @@ internal static partial class ParallelHazardGuards {
         new[] { typeof(ISocialThought), typeof(Pawn) }),
       (th, nameof(ThoughtHandler.TotalOpinionOffset),
         new[] { typeof(Pawn) }),
+      (prt, nameof(Pawn_RelationsTracker.OpinionExplanation),
+        new[] { typeof(Pawn) }),
       (atf, nameof(AttackTargetFinder.BestAttackTarget), null),
       (atf, "GetAvailableShootingTargetsByScore", null),
       (atf, nameof(AttackTargetFinder.CanSee), null),
@@ -333,6 +344,7 @@ internal static partial class ParallelHazardGuards {
     ClearList(_workerThTmpTotalMood);
     ClearList(_workerThTmpSocial);
     ClearList(_workerThTmpTotalOpinion);
+    ClearList(_workerPrtTmpSocial);
     ClearList(_workerAtfTmpTargets);
     ClearList(_workerAtfAvailShooting);
     ClearList(_workerMvMeleeVerbs);
@@ -552,6 +564,11 @@ internal static partial class ParallelHazardGuards {
       ? (_workerThTmpTotalOpinion ??= new List<ISocialThought>())
       : _vanillaThTmpTotalOpinion!;
 
+  private static List<ISocialThought> GetPrtTmpSocial() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerPrtTmpSocial ??= new List<ISocialThought>())
+      : _vanillaPrtTmpSocial!;
+
   private static List<Pawn> GetSruTmpSpouses() =>
     ParallelTickContext.IsWorkerThread
       ? (_workerSruTmpSpouses ??= new List<Pawn>())
@@ -672,4 +689,103 @@ internal static partial class ParallelHazardGuards {
       ? (_workerTendTmpHediffsWithPriority ??=
         new List<Pair<Hediff, float>>())
       : _vanillaTendTmpHediffsWithPriority!;
+
+  // ---- SimplePool<T> thread safety (non-thread-safe Queue<T>) ----
+
+  // Lock-free per-type replacement pool. Do NOT Harmony-patch closed
+  // reference-type instantiations of SimplePool<T> directly because CoreCLR
+  // shares a single __Canon JIT body across them, causing Harmony detours to
+  // collide and return the wrong T (e.g. ArrayTypeMismatchException).
+  private static class SafeSimplePool<T> where T : new() {
+    private static readonly ConcurrentQueue<T> FreeItems = new();
+
+    public static T Get() =>
+      FreeItems.TryDequeue(out T? item) ? item : new T();
+
+    public static void Return(T item) {
+      if (item != null) {
+        FreeItems.Enqueue(item);
+      }
+    }
+  }
+
+  private static int PatchSimplePoolSafety(Harmony harmony) {
+    // Redirect SimplePool<T>.Get/Return at known parallel-reachable call
+    // sites (especially Pawn_RelationsTracker's iterator state machines
+    // whose concurrent Queue<T> access threw NRE in MoveNext and finally).
+    var transpiler = new HarmonyMethod(
+      typeof(ParallelHazardGuards), nameof(TranspileSimplePoolCalls));
+    int count = 0;
+
+    // Compiler-generated iterator state machines on Pawn_RelationsTracker.
+    Type[] nested = typeof(Pawn_RelationsTracker).GetNestedTypes(
+      BindingFlags.NonPublic | BindingFlags.Public);
+    for (int i = 0; i < nested.Length; i++) {
+      string n = nested[i].Name;
+      if (!n.Contains("FamilyByBlood_Internal") &&
+          !n.Contains("PotentiallyRelatedPawns")) {
+        continue;
+      }
+      foreach (MethodInfo m in AccessTools.GetDeclaredMethods(nested[i])) {
+        if (m.Name == "MoveNext" || m.Name.Contains("Finally")) {
+          harmony.Patch(m, transpiler: transpiler);
+          count++;
+        }
+      }
+    }
+
+    // Additional SimplePool<T> callers reachable during pawn/map ticks.
+    count += HarmonyPatchHelper.PatchOptional(
+      harmony, typeof(PawnGenerator), nameof(PawnGenerator.RedressPawn),
+      null, typeof(ParallelHazardGuards),
+      transpiler: nameof(TranspileSimplePoolCalls));
+    count += HarmonyPatchHelper.PatchOptional(
+      harmony, typeof(Explosion), nameof(Explosion.SpawnSetup),
+      new[] { typeof(Map), typeof(bool) }, typeof(ParallelHazardGuards),
+      transpiler: nameof(TranspileSimplePoolCalls));
+    count += HarmonyPatchHelper.PatchOptional(
+      harmony, typeof(Explosion), nameof(Explosion.DeSpawn),
+      new[] { typeof(DestroyMode) }, typeof(ParallelHazardGuards),
+      transpiler: nameof(TranspileSimplePoolCalls));
+
+    Type? trackingScope = typeof(ListerBuildings).GetNestedType(
+      "TrackingScope", BindingFlags.NonPublic | BindingFlags.Public);
+    if (trackingScope != null) {
+      foreach (ConstructorInfo ctor in
+               AccessTools.GetDeclaredConstructors(trackingScope)) {
+        harmony.Patch(ctor, transpiler: transpiler);
+        count++;
+      }
+      count += HarmonyPatchHelper.PatchOptional(
+        harmony, trackingScope, nameof(IDisposable.Dispose),
+        Type.EmptyTypes, typeof(ParallelHazardGuards),
+        transpiler: nameof(TranspileSimplePoolCalls));
+    }
+
+    return count;
+  }
+
+  private static IEnumerable<CodeInstruction> TranspileSimplePoolCalls(
+    IEnumerable<CodeInstruction> instructions) {
+    foreach (CodeInstruction instr in instructions) {
+      if (instr.opcode == OpCodes.Call &&
+          instr.operand is MethodInfo mi &&
+          mi.DeclaringType is { IsGenericType: true } decl &&
+          decl.GetGenericTypeDefinition() == typeof(SimplePool<>) &&
+          (mi.Name == "Get" || mi.Name == "Return")) {
+        Type elemType = decl.GetGenericArguments()[0];
+        MethodInfo? replacement = typeof(SafeSimplePool<>)
+          .MakeGenericType(elemType)
+          .GetMethod(mi.Name, BindingFlags.Public | BindingFlags.Static);
+        if (replacement != null) {
+          yield return new CodeInstruction(OpCodes.Call, replacement) {
+            labels = instr.labels,
+            blocks = instr.blocks
+          };
+          continue;
+        }
+      }
+      yield return instr;
+    }
+  }
 }

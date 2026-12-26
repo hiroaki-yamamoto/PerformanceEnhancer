@@ -26,6 +26,7 @@ internal static partial class ParallelHazardGuards {
     count += PatchMvcfManagedVerbSafety(harmony);
     count += PatchAutoTurretsLoopGuardSafety(harmony);
     count += PatchOmniCrafterSightSafety(harmony);
+    count += PatchPickUpAndHaulSafety(harmony);
     return count;
   }
 
@@ -44,7 +45,7 @@ internal static partial class ParallelHazardGuards {
     if (mgTemp == null) {
       return 0;
     }
-    return PatchWrappedMapMutation(
+    return PatchWrappedSimulationLock(
       harmony,
       typeof(GenTemperature),
       nameof(GenTemperature.ComfortableTemperatureRange),
@@ -67,20 +68,20 @@ internal static partial class ParallelHazardGuards {
     }
 
     int count = 0;
-    count += PatchAllWrappedMapMutation(
+    count += PatchAllWrappedSimulationLock(
       harmony,
       typeof(JobGiver_ConfigurableHostilityResponse),
       "TryGetAttackNearbyEnemyJob");
-    count += PatchAllWrappedMapMutation(
+    count += PatchAllWrappedSimulationLock(
       harmony,
       typeof(JobDriver_Wait),
       "CheckForAutoAttack");
     if (mvcf != null) {
-      count += PatchAllWrappedMapMutation(
+      count += PatchAllWrappedSimulationLock(
         harmony, mvcf, "BestAttackTarget");
-      count += PatchAllWrappedMapMutation(
+      count += PatchAllWrappedSimulationLock(
         harmony, mvcf, "BestAttackTarget_Replacement");
-      count += PatchAllWrappedMapMutation(
+      count += PatchAllWrappedSimulationLock(
         harmony, mvcf, "BestShootTargetFromCurrentPosition_Replacement");
     }
     return count;
@@ -93,24 +94,8 @@ internal static partial class ParallelHazardGuards {
     if (util == null) {
       return 0;
     }
-    return PatchGuardByName(
-      harmony, util, "ManagedVerb", new[] { typeof(Verb) },
-      nameof(EnterMvcfManagedVerbLock), nameof(ExitMvcfManagedVerbLock));
-  }
-
-  private static void EnterMvcfManagedVerbLock(out bool __state) {
-    if (ParallelTickContext.IsWorkerThread) {
-      MvcfManagedVerbLock.Enter();
-      __state = true;
-      return;
-    }
-    __state = false;
-  }
-
-  private static void ExitMvcfManagedVerbLock(bool __state) {
-    if (__state) {
-      MvcfManagedVerbLock.Exit();
-    }
+    return PatchWrappedSimulationLock(
+      harmony, util, "ManagedVerb", new[] { typeof(Verb) });
   }
 
   // ---- AutoTurrets.LoopGuard non-thread-safe recursion dictionary ----
@@ -210,10 +195,51 @@ internal static partial class ParallelHazardGuards {
     int count = 0;
     count += PatchAllOverloads(
       harmony, helper, "CanSeeThrough",
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
     count += PatchAllOverloads(
       harmony, helper, "TryFindShootLineThrough",
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
+    return count;
+  }
+
+  // ---- PickUpAndHaul static scratch arrays/lists/dicts ----
+
+  private static int PatchPickUpAndHaulSafety(Harmony harmony) {
+    int count = 0;
+
+    // JobDriver_HaulToInventory.FindMoreWork mutates static nearbyThings
+    // and nearbyDistances arrays (Resize/Sort/Clear) inside a toil action.
+    Type? haulDriver = AccessTools.TypeByName(
+      "PickUpAndHaul.JobDriver_HaulToInventory");
+    if (haulDriver != null) {
+      count += PatchAllWrappedSimulationLock(
+        harmony, haulDriver, "FindMoreWork");
+    }
+
+    // WorkGiver_HaulToInventory mutates static distanceKeys, skipCells,
+    // skipThings, HaulablesBuffer, and WayCandidates.
+    Type? haulGiver = AccessTools.TypeByName(
+      "PickUpAndHaul.WorkGiver_HaulToInventory");
+    if (haulGiver != null) {
+      count += PatchAllWrappedSimulationLock(
+        harmony, haulGiver, "JobOnThing");
+      count += PatchAllWrappedSimulationLock(
+        harmony, haulGiver, "PotentialWorkThingsGlobal");
+      count += PatchAllWrappedSimulationLock(
+        harmony, haulGiver, "TryFindBestBetterStorageFor");
+      count += PatchAllWrappedSimulationLock(
+        harmony, haulGiver, "TryFindBestBetterStoreCellFor");
+    }
+
+    // JobDriver_UnloadYourHauledInventory mutates static staleThings and
+    // destinationDistances collections.
+    Type? unloadDriver = AccessTools.TypeByName(
+      "PickUpAndHaul.JobDriver_UnloadYourHauledInventory");
+    if (unloadDriver != null) {
+      count += PatchAllWrappedSimulationLock(
+        harmony, unloadDriver, "FirstUnloadableThing");
+    }
+
     return count;
   }
 }

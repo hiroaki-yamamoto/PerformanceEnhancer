@@ -76,33 +76,31 @@ internal static partial class ParallelHazardGuards {
     Type patch = typeof(ParallelHazardGuards);
     int count = 0;
 
-    // 1. ThingOwnerUtility (shared static scratch lists)
+    // 1. ThingOwnerUtility (shared static scratch lists + holder callbacks)
     Type owner = typeof(ThingOwnerUtility);
-    count += PatchGuardByName(
+    count += PatchWrappedSimulationLock(
       harmony, owner, nameof(ThingOwnerUtility.GetAllThingsRecursively),
       new[] {
         typeof(IThingHolder),
         typeof(List<Thing>),
         typeof(bool),
         typeof(Predicate<IThingHolder>)
-      },
-      nameof(EnterThingOwnerLock), nameof(ExitThingOwnerLock));
-    count += PatchGuardByName(
+      });
+    count += PatchWrappedSimulationLock(
       harmony, owner,
       nameof(ThingOwnerUtility.TryGetInnerInteractableThingOwner),
-      new[] { typeof(Thing) },
-      nameof(EnterThingOwnerLock), nameof(ExitThingOwnerLock));
+      new[] { typeof(Thing) });
 
     // 2. RegionListersUpdater (shared static tmpRegions)
     Type rlu = typeof(RegionListersUpdater);
     count += PatchGuardByName(
       harmony, rlu, nameof(RegionListersUpdater.RegisterInRegions),
       new[] { typeof(Thing), typeof(Map) },
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
     count += PatchGuardByName(
       harmony, rlu, nameof(RegionListersUpdater.DeregisterInRegions),
       new[] { typeof(Thing), typeof(Map) },
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
 
     // 3. ReservationManager + sibling reservation managers. Wrap with
     // First/Last priority so PE's ReservationIndexModule and foreign prefixes
@@ -131,9 +129,9 @@ internal static partial class ParallelHazardGuards {
       "LogCouldNotReserveError"
     };
     for (int i = 0; i < resMethods.Length; i++) {
-      count += PatchAllWrappedMapMutation(harmony, res, resMethods[i]);
+      count += PatchAllWrappedSimulationLock(harmony, res, resMethods[i]);
     }
-    count += PatchAllWrappedMapMutation(
+    count += PatchAllWrappedSimulationLock(
       harmony, typeof(Pawn), nameof(Pawn.ClearReservationsForJob));
     count += PatchSiblingReservationManagers(harmony);
 
@@ -142,31 +140,31 @@ internal static partial class ParallelHazardGuards {
     count += PatchGuardByName(
       harmony, des, nameof(DesignationManager.AddDesignation),
       new[] { typeof(Designation) },
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
     count += PatchGuardByName(
       harmony, des, nameof(DesignationManager.RemoveDesignation),
       new[] { typeof(Designation) },
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
     count += PatchGuardByName(
       harmony, des, nameof(DesignationManager.TryRemoveDesignation),
       new[] { typeof(IntVec3), typeof(DesignationDef) },
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
     count += PatchGuardByName(
       harmony, des, nameof(DesignationManager.RemoveAllDesignationsOn),
       new[] { typeof(Thing), typeof(bool) },
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
     count += PatchGuardByName(
       harmony, des, nameof(DesignationManager.TryRemoveDesignationOn),
       new[] { typeof(Thing), typeof(DesignationDef) },
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
     count += PatchGuardByName(
       harmony, des, nameof(DesignationManager.RemoveAllDesignationsOfDef),
       new[] { typeof(DesignationDef) },
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
     count += PatchGuardByName(
       harmony, des, nameof(DesignationManager.AllDesignationsAt),
       new[] { typeof(IntVec3) },
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
 
     // 5. MapPawns & PawnsFinder
     count += PatchMapPawnsAndPawnsFinder(harmony);
@@ -182,73 +180,62 @@ internal static partial class ParallelHazardGuards {
       new[] { typeof(IntVec3), typeof(ulong), typeof(bool), typeof(bool) },
       nameof(EnterMapDrawerLock), nameof(ExitMapDrawerLock));
 
-    // 7. WealthWatcher (shared tmpThings + cached totals)
+    // 7. WealthWatcher (shared tmpThings + cached totals; calls MapPawns
+    // and ThingOwnerUtility)
     Type wealth = typeof(WealthWatcher);
-    count += PatchAllOverloads(
-      harmony, wealth, nameof(WealthWatcher.ForceRecount),
-      nameof(EnterWealthLock), nameof(ExitWealthLock));
-    count += PatchAllOverloads(
-      harmony, wealth, "CalculateWealthFloors",
-      nameof(EnterWealthLock), nameof(ExitWealthLock));
+    count += PatchAllWrappedSimulationLock(
+      harmony, wealth, nameof(WealthWatcher.ForceRecount));
+    count += PatchAllWrappedSimulationLock(
+      harmony, wealth, "CalculateWealthFloors");
 
-    // 8. SituationalThoughtHandler (per-handler striped lock)
+    // 8. SituationalThoughtHandler (serialized on SimulationLock to prevent
+    // cycles with MapPawns/Room/WealthWatcher and cross-handler stripes)
     Type sit = typeof(SituationalThoughtHandler);
-    count += PatchAllOverloads(
-      harmony, sit, "UpdateAllMoodThoughts",
-      nameof(EnterThoughtStripe), nameof(ExitThoughtStripe));
-    count += PatchAllOverloads(
-      harmony, sit, nameof(SituationalThoughtHandler.AppendMoodThoughts),
-      nameof(EnterThoughtStripe), nameof(ExitThoughtStripe));
-    count += PatchGuardByName(
-      harmony, sit, "RemoveExpiredThoughtsFromCache", Type.EmptyTypes,
-      nameof(EnterThoughtStripe), nameof(ExitThoughtStripe));
-    count += PatchGuardByName(
+    count += PatchAllWrappedSimulationLock(
+      harmony, sit, "UpdateAllMoodThoughts");
+    count += PatchAllWrappedSimulationLock(
+      harmony, sit, nameof(SituationalThoughtHandler.AppendMoodThoughts));
+    count += PatchWrappedSimulationLock(
+      harmony, sit, "RemoveExpiredThoughtsFromCache", Type.EmptyTypes);
+    count += PatchWrappedSimulationLock(
       harmony, sit, "CheckRecalculateSocialThoughts",
-      new[] { typeof(Pawn) },
-      nameof(EnterThoughtStripe), nameof(ExitThoughtStripe));
-    count += PatchGuardByName(
+      new[] { typeof(Pawn) });
+    count += PatchWrappedSimulationLock(
       harmony, sit,
       nameof(SituationalThoughtHandler.Notify_SituationalThoughtsDirty),
-      Type.EmptyTypes,
-      nameof(EnterThoughtStripe), nameof(ExitThoughtStripe));
+      Type.EmptyTypes);
 
-    // 9. MemoryThoughtHandler (cross-pawn mutations use per-handler stripes)
+    // 9. MemoryThoughtHandler (serialized on SimulationLock to prevent
+    // cycles with SituationalThoughtHandler, WealthWatcher, and Room)
     Type mem = typeof(MemoryThoughtHandler);
-    count += PatchGuardByName(
+    count += PatchWrappedSimulationLock(
       harmony, mem, nameof(MemoryThoughtHandler.TryGainMemoryFast),
-      new[] { typeof(ThoughtDef), typeof(Precept) },
-      nameof(EnterThoughtStripe), nameof(ExitThoughtStripe));
-    count += PatchGuardByName(
+      new[] { typeof(ThoughtDef), typeof(Precept) });
+    count += PatchWrappedSimulationLock(
       harmony, mem, nameof(MemoryThoughtHandler.TryGainMemoryFast),
-      new[] { typeof(ThoughtDef), typeof(int), typeof(Precept) },
-      nameof(EnterThoughtStripe), nameof(ExitThoughtStripe));
-    count += PatchGuardByName(
+      new[] { typeof(ThoughtDef), typeof(int), typeof(Precept) });
+    count += PatchWrappedSimulationLock(
       harmony, mem, nameof(MemoryThoughtHandler.TryGainMemory),
-      new[] { typeof(ThoughtDef), typeof(Pawn), typeof(Precept) },
-      nameof(EnterThoughtStripe), nameof(ExitThoughtStripe));
-    count += PatchGuardByName(
+      new[] { typeof(ThoughtDef), typeof(Pawn), typeof(Precept) });
+    count += PatchWrappedSimulationLock(
       harmony, mem, nameof(MemoryThoughtHandler.TryGainMemory),
-      new[] { typeof(Thought_Memory), typeof(Pawn) },
-      nameof(EnterThoughtStripe), nameof(ExitThoughtStripe));
-    count += PatchGuardByName(
+      new[] { typeof(Thought_Memory), typeof(Pawn) });
+    count += PatchWrappedSimulationLock(
       harmony, mem, nameof(MemoryThoughtHandler.RemoveMemory),
-      new[] { typeof(Thought_Memory) },
-      nameof(EnterThoughtStripe), nameof(ExitThoughtStripe));
-    count += PatchGuardByName(
-      harmony, mem, "RemoveExpiredMemories", Type.EmptyTypes,
-      nameof(EnterThoughtStripe), nameof(ExitThoughtStripe));
+      new[] { typeof(Thought_Memory) });
+    count += PatchWrappedSimulationLock(
+      harmony, mem, "RemoveExpiredMemories", Type.EmptyTypes);
 
-    // 10. PawnRenderTree (dynamicNodeTypeInstances initialization)
-    count += PatchAllOverloads(
-      harmony, typeof(PawnRenderTree), "SetupDynamicNodes",
-      nameof(EnterRenderTreeLock), nameof(ExitRenderTreeLock));
+    // 10. PawnRenderTree (dynamicNodeTypeInstances + virtual node hooks)
+    count += PatchAllWrappedSimulationLock(
+      harmony, typeof(PawnRenderTree), "SetupDynamicNodes");
 
     // 11. PawnCapacitiesHandler (prevents CacheStatus.Caching races)
-    count += PatchAllWrappedMapMutation(
+    count += PatchAllWrappedSimulationLock(
       harmony,
       typeof(PawnCapacitiesHandler),
       nameof(PawnCapacitiesHandler.GetLevel));
-    count += PatchAllWrappedMapMutation(
+    count += PatchAllWrappedSimulationLock(
       harmony,
       typeof(PawnCapacitiesHandler),
       nameof(PawnCapacitiesHandler.Notify_CapacityLevelsDirty));
@@ -261,30 +248,64 @@ internal static partial class ParallelHazardGuards {
       nameof(AttackTargetsCache.GetPotentialTargetsFor),
       new[] { typeof(IAttackTargetSearcher) },
       patch,
-      prefix: nameof(EnterMapMutationLock),
+      prefix: nameof(EnterSimulationLock),
       postfix: nameof(SnapshotAttackTargetListPostfix),
-      finalizer: nameof(ExitMapMutationLock));
+      finalizer: nameof(ExitSimulationLock));
     count += PatchGuardByName(
       harmony, atc, "RegisterTarget", new[] { typeof(IAttackTarget) },
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
     count += PatchGuardByName(
       harmony, atc, "DeregisterTarget", new[] { typeof(IAttackTarget) },
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
     count += PatchGuardByName(
       harmony, atc, nameof(AttackTargetsCache.UpdateTarget),
       new[] { typeof(IAttackTarget) },
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
     count += PatchGuardByName(
       harmony, atc, nameof(AttackTargetsCache.Notify_FactionHostilityChanged),
       new[] { typeof(Faction), typeof(Faction) },
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
     count += PatchGuardByName(
       harmony, atc, "Notify_FactionAdded", new[] { typeof(Faction) },
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
     count += PatchGuardByName(
       harmony, atc, "Notify_FactionRemoved", new[] { typeof(Faction) },
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
 
+    // 13. TaleManager (unsynchronized List<Tale> mutated by RecordTale and
+    // scanned by GetLatestTale / CheckCullUnusedVolatileTales /
+    // RemoveExpiredTales; a concurrent resize/write race inserts null slots
+    // that throw NullReferenceException every tick thereafter).
+    count += PatchTaleManagerSafety(harmony);
+
+    return count;
+  }
+
+  private static int PatchTaleManagerSafety(Harmony harmony) {
+    Type tm = typeof(TaleManager);
+    string[] methods = {
+      nameof(TaleManager.Add),
+      "RemoveTale",
+      "CheckCullTales",
+      "CheckCullUnusedVolatileTales",
+      "CheckCullUnusedTalesWithMaxPerPawnLimit",
+      "RemoveExpiredTales",
+      nameof(TaleManager.GetRandomTaleReferenceForArt),
+      nameof(TaleManager.GetRandomTaleReferenceForArtConcerning),
+      nameof(TaleManager.GetLatestTale),
+      nameof(TaleManager.Notify_PawnDestroyed),
+      nameof(TaleManager.Notify_PawnDiscarded),
+      nameof(TaleManager.Notify_FactionRemoved),
+      nameof(TaleManager.AnyActiveTaleConcerns),
+      nameof(TaleManager.AnyTaleConcerns),
+      nameof(TaleManager.GetMaxHistoricalTaleDay),
+      nameof(TaleManager.LogTales),
+      nameof(TaleManager.LogTaleInterestSummary)
+    };
+    int count = 0;
+    for (int i = 0; i < methods.Length; i++) {
+      count += PatchAllWrappedSimulationLock(harmony, tm, methods[i]);
+    }
     return count;
   }
 
@@ -308,7 +329,7 @@ internal static partial class ParallelHazardGuards {
       nameof(PawnDestinationReservationManager.ObsoleteAllClaimedBy)
     };
     for (int i = 0; i < destMethods.Length; i++) {
-      count += PatchAllWrappedMapMutation(harmony, dest, destMethods[i]);
+      count += PatchAllWrappedSimulationLock(harmony, dest, destMethods[i]);
     }
 
     Type enroute = typeof(EnrouteManager);
@@ -323,7 +344,7 @@ internal static partial class ParallelHazardGuards {
       nameof(EnrouteManager.InterruptEnroutePawns)
     };
     for (int i = 0; i < enrouteMethods.Length; i++) {
-      count += PatchAllWrappedMapMutation(harmony, enroute, enrouteMethods[i]);
+      count += PatchAllWrappedSimulationLock(harmony, enroute, enrouteMethods[i]);
     }
 
     Type phys = typeof(PhysicalInteractionReservationManager);
@@ -341,7 +362,7 @@ internal static partial class ParallelHazardGuards {
       nameof(PhysicalInteractionReservationManager.ReleaseAllClaimedBy)
     };
     for (int i = 0; i < physMethods.Length; i++) {
-      count += PatchAllWrappedMapMutation(harmony, phys, physMethods[i]);
+      count += PatchAllWrappedSimulationLock(harmony, phys, physMethods[i]);
     }
 
     Type atk = typeof(AttackTargetReservationManager);
@@ -358,7 +379,7 @@ internal static partial class ParallelHazardGuards {
       "GetMaxPreferredReservationsCount"
     };
     for (int i = 0; i < atkMethods.Length; i++) {
-      count += PatchAllWrappedMapMutation(harmony, atk, atkMethods[i]);
+      count += PatchAllWrappedSimulationLock(harmony, atk, atkMethods[i]);
     }
 
     return count;
@@ -372,71 +393,67 @@ internal static partial class ParallelHazardGuards {
     Type tg = typeof(ThingGrid);
     count += PatchGuardByName(
       harmony, tg, nameof(ThingGrid.Register), new[] { typeof(Thing) },
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
     count += PatchGuardByName(
       harmony, tg, "RegisterInCell",
       new[] { typeof(Thing), typeof(IntVec3) },
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
     count += PatchGuardByName(
       harmony, tg, nameof(ThingGrid.Deregister),
       new[] { typeof(Thing), typeof(bool) },
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
     count += PatchGuardByName(
       harmony, tg, "DeregisterInCell",
       new[] { typeof(Thing), typeof(IntVec3) },
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
     count += HarmonyPatchHelper.PatchOptional(
       harmony, tg, nameof(ThingGrid.ThingsListAt),
       new[] { typeof(IntVec3) }, patch,
-      prefix: nameof(EnterMapMutationLock),
+      prefix: nameof(EnterSimulationLock),
       postfix: nameof(SnapshotCellThingListPostfix),
-      finalizer: nameof(ExitMapMutationLock));
+      finalizer: nameof(ExitSimulationLock));
     count += HarmonyPatchHelper.PatchOptional(
       harmony, tg, nameof(ThingGrid.ThingsListAtFast),
       new[] { typeof(IntVec3) }, patch,
-      prefix: nameof(EnterMapMutationLock),
+      prefix: nameof(EnterSimulationLock),
       postfix: nameof(SnapshotCellThingListPostfix),
-      finalizer: nameof(ExitMapMutationLock));
+      finalizer: nameof(ExitSimulationLock));
     count += HarmonyPatchHelper.PatchOptional(
       harmony, tg, nameof(ThingGrid.ThingsListAtFast),
       new[] { typeof(int) }, patch,
-      prefix: nameof(EnterMapMutationLock),
+      prefix: nameof(EnterSimulationLock),
       postfix: nameof(SnapshotCellThingListPostfix),
-      finalizer: nameof(ExitMapMutationLock));
+      finalizer: nameof(ExitSimulationLock));
     count += PatchGuardByName(
       harmony, tg, nameof(ThingGrid.ThingAt),
       new[] { typeof(IntVec3), typeof(ThingCategory) },
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
     count += PatchGuardByName(
       harmony, tg, nameof(ThingGrid.ThingAt),
       new[] { typeof(IntVec3), typeof(ThingDef) },
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
 
     // ListerThings mutations
     Type lt = typeof(ListerThings);
     count += PatchGuardByName(
       harmony, lt, nameof(ListerThings.Add), new[] { typeof(Thing) },
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
     count += PatchGuardByName(
       harmony, lt, nameof(ListerThings.Remove), new[] { typeof(Thing) },
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
     count += PatchGuardByName(
       harmony, lt, nameof(ListerThings.Clear), Type.EmptyTypes,
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
 
-    // PathFinder & PawnPathPool
-    count += PatchAllOverloads(
-      harmony, typeof(PathFinder), nameof(PathFinder.FindPathNow),
-      nameof(EnterPathFinderLock), nameof(ExitPathFinderLock));
-    count += PatchAllOverloads(
-      harmony, typeof(PathFinder), nameof(PathFinder.PushRequest),
-      nameof(EnterPathFinderLock), nameof(ExitPathFinderLock));
-    count += PatchAllOverloads(
-      harmony, typeof(PawnPathPool), nameof(PawnPathPool.GetPath),
-      nameof(EnterPathPoolLock), nameof(ExitPathPoolLock));
-    count += PatchAllOverloads(
-      harmony, typeof(PawnPathPool), "ReturnPath",
-      nameof(EnterPathPoolLock), nameof(ExitPathPoolLock));
+    // PathFinder & PawnPathPool (GetPath reads MapPawns)
+    count += PatchAllWrappedSimulationLock(
+      harmony, typeof(PathFinder), nameof(PathFinder.FindPathNow));
+    count += PatchAllWrappedSimulationLock(
+      harmony, typeof(PathFinder), nameof(PathFinder.PushRequest));
+    count += PatchAllWrappedSimulationLock(
+      harmony, typeof(PawnPathPool), nameof(PawnPathPool.GetPath));
+    count += PatchAllWrappedSimulationLock(
+      harmony, typeof(PawnPathPool), "ReturnPath");
 
     // Reachability (per-map mutable BFS state)
     Type reach = typeof(Reachability);
@@ -448,26 +465,26 @@ internal static partial class ParallelHazardGuards {
         typeof(PathEndMode),
         typeof(TraverseParms)
       },
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
     count += PatchGuardByName(
       harmony, reach, nameof(Reachability.CanReachMapEdge),
       new[] { typeof(IntVec3), typeof(TraverseParms) },
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
     count += PatchGuardByName(
       harmony, reach, nameof(Reachability.CanReachUnfogged),
       new[] { typeof(IntVec3), typeof(TraverseParms) },
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
     count += PatchGuardByName(
       harmony, reach, nameof(Reachability.ClearCache), Type.EmptyTypes,
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
     count += PatchGuardByName(
       harmony, reach, nameof(Reachability.ClearCacheFor),
       new[] { typeof(Pawn) },
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
     count += PatchGuardByName(
       harmony, reach, nameof(Reachability.ClearCacheForHostile),
       new[] { typeof(Thing) },
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
 
     // RegionTraverser (static Queue<BFSWorker> and Region.closedIndex)
     Type rt = typeof(RegionTraverser);
@@ -480,21 +497,21 @@ internal static partial class ParallelHazardGuards {
         typeof(int),
         typeof(RegionType)
       },
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
     count += PatchGuardByName(
       harmony, rt, nameof(RegionTraverser.RecreateWorkers),
       Type.EmptyTypes,
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
 
     // GenClosest (non-thread-safe SimplePool + live ListerThings scans)
     Type genClosest = typeof(GenClosest);
-    count += PatchAllWrappedMapMutation(
+    count += PatchAllWrappedSimulationLock(
       harmony, genClosest, nameof(GenClosest.ClosestThingReachable));
-    count += PatchAllWrappedMapMutation(
+    count += PatchAllWrappedSimulationLock(
       harmony, genClosest, nameof(GenClosest.RegionwiseBFSWorker));
-    count += PatchAllWrappedMapMutation(
+    count += PatchAllWrappedSimulationLock(
       harmony, genClosest, nameof(GenClosest.ClosestThing_Global));
-    count += PatchAllWrappedMapMutation(
+    count += PatchAllWrappedSimulationLock(
       harmony, genClosest, nameof(GenClosest.ClosestThing_Global_Reachable));
 
     // PawnPath.PeekNextCells(int, int) reuses a static List<IntVec3>.
@@ -515,7 +532,7 @@ internal static partial class ParallelHazardGuards {
         typeof(Thing).MakeByRefType(),
         typeof(Action<Thing, int>)
       },
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
     count += PatchGuardByName(
       harmony, gp, "PlaceSpotQualityAt",
       new[] {
@@ -527,7 +544,7 @@ internal static partial class ParallelHazardGuards {
         typeof(bool),
         typeof(Predicate<IntVec3>)
       },
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
 
     // CellFinder & Dijkstra<IntVec3>
     count += PatchGuardByName(
@@ -535,14 +552,14 @@ internal static partial class ParallelHazardGuards {
       typeof(CellFinder),
       nameof(CellFinder.TryFindBestPawnStandCell),
       new[] { typeof(Pawn), typeof(IntVec3).MakeByRefType(), typeof(bool) },
-      nameof(EnterMapMutationLock),
-      nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock),
+      nameof(ExitSimulationLock));
     count += PatchAllOverloads(
       harmony,
       typeof(Dijkstra<IntVec3>),
       "Run",
-      nameof(EnterMapMutationLock),
-      nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock),
+      nameof(ExitSimulationLock));
 
     count += PatchRoomSafety(harmony);
     return count;
@@ -553,28 +570,29 @@ internal static partial class ParallelHazardGuards {
 
     // Serialize job selection + start so singleton WorkGivers and
     // CanReserve -> StartJob -> Reserve sequences run atomically.
-    count += PatchGuardByName(
+    count += PatchWrappedSimulationLock(
       harmony, typeof(Pawn_JobTracker),
       "TryFindAndStartJob",
-      Type.EmptyTypes,
-      nameof(EnterJobStartLock), nameof(ExitJobStartLock));
-    count += PatchGuardByName(
+      Type.EmptyTypes);
+    count += PatchWrappedSimulationLock(
       harmony, typeof(Pawn_JobTracker),
       nameof(Pawn_JobTracker.CheckForJobOverride),
-      new[] { typeof(float), typeof(bool) },
-      nameof(EnterJobStartLock), nameof(ExitJobStartLock));
+      new[] { typeof(float), typeof(bool) });
+    count += PatchAllWrappedSimulationLock(
+      harmony, typeof(Pawn_JobTracker),
+      nameof(Pawn_JobTracker.StartJob));
 
     // WorkGiver_DoBill static scratch buffers
     Type doBill = typeof(WorkGiver_DoBill);
     count += PatchAllOverloads(
       harmony, doBill, "TryFindBestIngredientsHelper",
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
     count += PatchAllOverloads(
       harmony, doBill, "TryFindBestBillIngredientsInSet_AllowMix",
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
     count += PatchAllOverloads(
       harmony, doBill, "TryFindBestIngredientsInSet_NoMixHelper",
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
 
     // JobMaker / ToilMaker / UniqueIDsManager
     count += PatchGuardByName(
@@ -596,19 +614,23 @@ internal static partial class ParallelHazardGuards {
       harmony, typeof(UniqueIDsManager), "GetNextID",
       nameof(EnterJobPoolLock), nameof(ExitJobPoolLock));
 
-    // Thing.SpawnSetup / DeSpawn / stack mutations (First/Last priority
-    // covers foreign hooks such as Pick Up And Haul or storage mods).
+    // Thing.SpawnSetup / DeSpawn / Destroy / stack mutations (First/Last
+    // priority covers foreign hooks such as Pick Up And Haul or storage
+    // mods and prevents double-destroy races on shared ingredient stacks).
     Type thingType = typeof(Thing);
-    count += PatchWrappedMapMutation(
+    count += PatchWrappedSimulationLock(
       harmony, thingType, nameof(Thing.SpawnSetup),
       new[] { typeof(Map), typeof(bool) });
-    count += PatchWrappedMapMutation(
+    count += PatchWrappedSimulationLock(
       harmony, thingType, nameof(Thing.DeSpawn),
       new[] { typeof(DestroyMode) });
-    count += PatchWrappedMapMutation(
+    count += PatchWrappedSimulationLock(
+      harmony, thingType, nameof(Thing.Destroy),
+      new[] { typeof(DestroyMode) });
+    count += PatchWrappedSimulationLock(
       harmony, thingType, nameof(Thing.SplitOff),
       new[] { typeof(int) });
-    count += PatchWrappedMapMutation(
+    count += PatchWrappedSimulationLock(
       harmony, thingType, nameof(Thing.TryAbsorbStack),
       new[] { typeof(Thing), typeof(bool) });
 
@@ -616,11 +638,11 @@ internal static partial class ParallelHazardGuards {
     // concurrent stack mutations cannot cause TryAdd to return > 0 while
     // leaving CarriedThing null).
     Type carryType = typeof(Pawn_CarryTracker);
-    count += PatchAllWrappedMapMutation(
+    count += PatchAllWrappedSimulationLock(
       harmony, carryType, nameof(Pawn_CarryTracker.TryStartCarry));
-    count += PatchAllWrappedMapMutation(
+    count += PatchAllWrappedSimulationLock(
       harmony, carryType, nameof(Pawn_CarryTracker.TryDropCarriedThing));
-    count += PatchAllWrappedMapMutation(
+    count += PatchAllWrappedSimulationLock(
       harmony, carryType, nameof(Pawn_CarryTracker.DestroyCarriedThing));
 
     // ListerMergeables (mutated by Thing.SplitOff / TryAbsorbStack).
@@ -628,74 +650,74 @@ internal static partial class ParallelHazardGuards {
     count += HarmonyPatchHelper.PatchOptional(
       harmony, lm, nameof(ListerMergeables.ThingsPotentiallyNeedingMerging),
       Type.EmptyTypes, typeof(ParallelHazardGuards),
-      prefix: nameof(EnterMapMutationLock),
+      prefix: nameof(EnterSimulationLock),
       postfix: nameof(SnapshotCellThingListPostfix),
-      finalizer: nameof(ExitMapMutationLock));
+      finalizer: nameof(ExitSimulationLock));
     count += PatchGuardByName(
       harmony, lm, "Check", new[] { typeof(Thing) },
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
     count += PatchGuardByName(
       harmony, lm, "CheckAdd", new[] { typeof(Thing) },
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
     count += PatchGuardByName(
       harmony, lm, "TryRemove", new[] { typeof(Thing) },
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
     count += PatchGuardByName(
       harmony, lm, nameof(ListerMergeables.RecalcAllInCell),
       new[] { typeof(IntVec3) },
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
 
     // RealtimeMoteList
     Type rml = typeof(RealtimeMoteList);
     count += PatchGuardByName(
       harmony, rml, nameof(RealtimeMoteList.MoteSpawned),
       new[] { typeof(Mote) },
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
     count += PatchGuardByName(
       harmony, rml, nameof(RealtimeMoteList.MoteDespawned),
       new[] { typeof(Mote) },
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
     count += PatchGuardByName(
       harmony, rml, nameof(RealtimeMoteList.Clear), Type.EmptyTypes,
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
     count += PatchGuardByName(
       harmony, rml, nameof(RealtimeMoteList.MoteListUpdate), Type.EmptyTypes,
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
 
     // ResourceCounter
     Type rc = typeof(ResourceCounter);
-    count += PatchWrappedMapMutation(
+    count += PatchWrappedSimulationLock(
       harmony, rc, nameof(ResourceCounter.UpdateResourceCounts),
       Type.EmptyTypes);
     count += PatchGuardByName(
       harmony, rc, "ResetResourceCounts", Type.EmptyTypes,
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
     count += PatchGuardByName(
       harmony, rc, nameof(ResourceCounter.CheckUpdateResource),
       new[] { typeof(Thing) },
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
     count += PatchGuardByName(
       harmony, rc, nameof(ResourceCounter.GetCount),
       new[] { typeof(ThingDef) },
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
     count += PatchGuardByName(
       harmony, rc, nameof(ResourceCounter.GetCountIn),
       new[] { typeof(ThingRequestGroup) },
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
     count += PatchGuardByName(
       harmony, rc, nameof(ResourceCounter.GetCountIn),
       new[] { typeof(ThingCategoryDef) },
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
     count += PatchGuardByName(
       harmony, rc, "get_TotalHumanEdibleNutrition", Type.EmptyTypes,
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
     count += PatchGuardByName(
       harmony, rc, "get_TotalHumanBabyEdibleNutrition", Type.EmptyTypes,
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
     count += PatchGuardByName(
       harmony, rc, nameof(ResourceCounter.ResourceCounterTick),
       Type.EmptyTypes,
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
 
     return count;
   }
@@ -736,7 +758,7 @@ internal static partial class ParallelHazardGuards {
 
     // Bypass MapPawns.AssertMainThread only on active parallel workers
     // because every public MapPawns entry point is serialized under
-    // MapMutationLock and list results are snapshotted before unlock.
+    // SimulationLock and list results are snapshotted before unlock.
     count += HarmonyPatchHelper.PatchOptional(
       harmony, mp, "AssertMainThread", Type.EmptyTypes, patch,
       prefix: nameof(PrefixAssertMainThread));
@@ -751,7 +773,7 @@ internal static partial class ParallelHazardGuards {
     foreach (string mutator in mutators) {
       count += PatchGuardByName(
         harmony, mp, mutator, new[] { typeof(Pawn) },
-        nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+        nameof(EnterSimulationLock), nameof(ExitSimulationLock));
     }
 
     var prefix = new HarmonyMethod(patch, nameof(EnterMapPawnsReadLock));
@@ -771,7 +793,7 @@ internal static partial class ParallelHazardGuards {
     Type pf = typeof(PawnsFinder);
     count += PatchGuardByName(
       harmony, pf, nameof(PawnsFinder.Clear), Type.EmptyTypes,
-      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
     foreach (MethodInfo m in AccessTools.GetDeclaredMethods(pf)) {
       if (!m.IsPublic || !m.IsStatic || m.IsAbstract ||
           m.IsGenericMethodDefinition || m.Name.StartsWith("<") ||
@@ -811,7 +833,7 @@ internal static partial class ParallelHazardGuards {
       __state = 0;
       return;
     }
-    MapMutationLock.Enter();
+    SimulationLock.Enter();
     int depth = ++_mapPawnsReadDepth;
     __state = depth == 1 ? 2 : 1;
   }
@@ -823,7 +845,7 @@ internal static partial class ParallelHazardGuards {
     if (_mapPawnsReadDepth > 0) {
       _mapPawnsReadDepth--;
     }
-    MapMutationLock.Exit();
+    SimulationLock.Exit();
   }
 
   private static void SnapshotPawnListPostfix(
@@ -889,7 +911,7 @@ internal static partial class ParallelHazardGuards {
       __state = 0;
       return;
     }
-    MapMutationLock.Enter();
+    SimulationLock.Enter();
     int depth = ++_roomReadDepth;
     __state = depth == 1 ? 2 : 1;
   }
@@ -901,7 +923,7 @@ internal static partial class ParallelHazardGuards {
     if (_roomReadDepth > 0) {
       _roomReadDepth--;
     }
-    MapMutationLock.Exit();
+    SimulationLock.Exit();
   }
 
   private static void SnapshotRoomThingListPostfix(
