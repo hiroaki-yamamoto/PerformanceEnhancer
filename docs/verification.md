@@ -1,5 +1,7 @@
 # RimWorld 1.7.5041 Verification and Benchmarking Guide
 
+[![Test](https://github.com/hiroaki-yamamoto/PerformanceEnhancer/actions/workflows/test.yml/badge.svg)](https://github.com/hiroaki-yamamoto/PerformanceEnhancer/actions/workflows/test.yml)
+
 This guide defines the repeatable procedure for validating PerformanceEnhancer
 on RimWorld `1.7.5041 rev1065` after building Release binaries.
 
