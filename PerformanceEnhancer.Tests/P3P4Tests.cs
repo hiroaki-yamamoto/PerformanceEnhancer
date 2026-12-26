@@ -47,6 +47,137 @@ public sealed class P3P4Tests {
   }
 
   [Fact]
+  public void ParallelPawnDispatcherRunsAcrossItemsAndDrainsDeferred() {
+    ParallelTickContext.ResetStats();
+    var queue = new DeferredCommitQueue();
+    int callerThread = Environment.CurrentManagedThreadId;
+    int processed = 0;
+    int deferredRanOnCaller = 0;
+    int seenWorkerFlag = 0;
+    int[] items = Enumerable.Range(1, 64).ToArray();
+
+    bool usedParallel = ParallelPawnDispatcher.Dispatch(
+      items,
+      tick: 42,
+      maxDegreeOfParallelism: Math.Max(2, Environment.ProcessorCount),
+      idSelector: static x => x,
+      action: x => {
+        if (ParallelTickContext.IsWorkerThread) {
+          Interlocked.Increment(ref seenWorkerFlag);
+        }
+        Thread.SpinWait(50_000);
+        Interlocked.Increment(ref processed);
+        queue.Enqueue(() => {
+          Assert.False(ParallelTickContext.IsWorkerThread);
+          Assert.Equal(callerThread, Environment.CurrentManagedThreadId);
+          deferredRanOnCaller++;
+        });
+      },
+      commitQueue: queue);
+
+    Assert.True(usedParallel);
+    Assert.False(ParallelTickContext.InParallelPhase);
+    Assert.False(ParallelTickContext.IsWorkerThread);
+    Assert.Equal(64, processed);
+    Assert.Equal(64, seenWorkerFlag);
+    Assert.Equal(64, deferredRanOnCaller);
+    Assert.Equal(0, queue.Count);
+    Assert.Equal(64, ParallelTickContext.LastBatchPawnCount);
+    Assert.True(ParallelTickContext.LastWorkerCount >= 1);
+    Assert.Equal(1, ParallelTickContext.TotalBatches);
+    Assert.Equal(64, ParallelTickContext.TotalPawnsProcessed);
+    Assert.Equal(64, ParallelTickContext.TotalDeferredActions);
+    Assert.Equal(0, ParallelTickContext.TotalErrors);
+  }
+
+  [Fact]
+  public void ParallelPawnDispatcherFallsBackToSequentialForSingleCore() {
+    var queue = new DeferredCommitQueue();
+    int processed = 0;
+    int[] items = Enumerable.Range(1, 16).ToArray();
+
+    bool usedParallel = ParallelPawnDispatcher.Dispatch(
+      items,
+      tick: 1,
+      maxDegreeOfParallelism: 1,
+      idSelector: static x => x,
+      action: _ => processed++,
+      commitQueue: queue);
+
+    Assert.False(usedParallel);
+    Assert.Equal(16, processed);
+  }
+
+  [Fact]
+  public void ParallelPawnDispatcherCapturesWorkerExceptionsOnCaller() {
+    ParallelTickContext.ResetStats();
+    var queue = new DeferredCommitQueue();
+    int callerThread = Environment.CurrentManagedThreadId;
+    int errors = 0;
+    int[] items = Enumerable.Range(1, 12).ToArray();
+
+    bool usedParallel = ParallelPawnDispatcher.Dispatch(
+      items,
+      tick: 7,
+      maxDegreeOfParallelism: 2,
+      idSelector: static x => x,
+      action: x => {
+        if (x % 3 == 0) {
+          throw new InvalidOperationException($"fail {x}");
+        }
+      },
+      commitQueue: queue,
+      onError: _ => {
+        Assert.Equal(callerThread, Environment.CurrentManagedThreadId);
+        errors++;
+      });
+
+    Assert.True(usedParallel);
+    Assert.Equal(4, errors);
+    Assert.Equal(4, ParallelTickContext.TotalErrors);
+  }
+
+  [Fact]
+  public void ParallelTickContextIsolatesWorkerRngStatePerThread() {
+    Assert.False(ParallelTickContext.IsWorkerThread);
+    ParallelTickContext.EnterWorker(batchId: 99, tick: 10, entityId: 5);
+    int seedA = ParallelTickContext.WorkerSeed;
+    ParallelTickContext.WorkerIterations = 7;
+    ulong savedA = ParallelTickContext.WorkerStateCompressed;
+
+    var otherSeed = 0;
+    var otherIter = -1;
+    var t = new Thread(() => {
+      ParallelTickContext.EnterWorker(batchId: 99, tick: 10, entityId: 6);
+      otherSeed = ParallelTickContext.WorkerSeed;
+      otherIter = ParallelTickContext.WorkerIterations;
+      ParallelTickContext.WorkerStateStack.Push(1234UL);
+      ParallelTickContext.ExitWorker();
+    });
+    t.Start();
+    t.Join();
+
+    Assert.Equal(seedA, ParallelTickContext.WorkerSeed);
+    Assert.Equal(7, ParallelTickContext.WorkerIterations);
+    Assert.Equal(savedA, ParallelTickContext.WorkerStateCompressed);
+    Assert.NotEqual(seedA, otherSeed);
+    Assert.Equal(0, otherIter);
+    ParallelTickContext.ExitWorker();
+    Assert.False(ParallelTickContext.IsWorkerThread);
+  }
+
+  [Fact]
+  public void KeyedLockStripesMapsSameInstanceToSameStripe() {
+    var stripes = new KeyedLockStripes(12);
+    Assert.Equal(16, stripes.Count);
+
+    object a = new();
+    Lock first = stripes.GetLock(a);
+    Lock second = stripes.GetLock(a);
+    Assert.True(ReferenceEquals(first, second));
+  }
+
+  [Fact]
   public void XmlManifestScannerDetectsFileChangesDeterministically() {
     string tempDir = Path.Combine(
       Path.GetTempPath(), $"pe_scan_{Guid.NewGuid():N}");

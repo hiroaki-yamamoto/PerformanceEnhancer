@@ -84,7 +84,8 @@
 
   <PE_ExperimentalWarning>WARNING: Experimental options may introduce nondeterminism or conflicts with third-party mods. Keep disabled unless you understand the risks and back up your saves.</PE_ExperimentalWarning>
   <PE_EnableParallelPawnTicks>OPT-TPS-12: Experimental parallel pawn ticks</PE_EnableParallelPawnTicks>
-  <PE_EnableParallelPawnTicks_Tip>Off by default. Requires full hazard-site isolation before enabling in live colonies.</PE_EnableParallelPawnTicks_Tip>
+  <PE_EnableParallelPawnTicks_Tip>Off by default. Dispatches pawn ticks across multiple CPU cores with thread-local RNG, hazard-site locks, and deferred main-thread commit draining.</PE_EnableParallelPawnTicks_Tip>
   <PE_ParallelPawnTickCores>CPU cores to use: {0} / {1}</PE_ParallelPawnTickCores>
-  <PE_ParallelPawnTickCores_Tip>Maximum number of CPU cores used for parallel pawn ticking. Changes apply without restart.</PE_ParallelPawnTickCores_Tip>
+  <PE_ParallelPawnTickCores_Tip>Maximum number of CPU cores used for parallel pawn ticking. Setting 1 runs sequentially. Changes apply without restart.</PE_ParallelPawnTickCores_Tip>
+  <PE_ParallelPawnTickStats>Live stats — Last batch: {0} workers, {1} pawns | Total: {2} batches, {3} pawns, {4} deferred, {5} errors</PE_ParallelPawnTickStats>
 </LanguageData>

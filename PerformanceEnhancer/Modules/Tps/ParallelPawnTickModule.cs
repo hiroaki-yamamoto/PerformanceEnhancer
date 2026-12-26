@@ -1,6 +1,7 @@
 using HarmonyLib;
 using PerformanceEnhancer.Core.Compat;
 using PerformanceEnhancer.Core.Parallel;
+using PerformanceEnhancer.Core.Pools;
 using PerformanceEnhancer.Core.Settings;
 using PerformanceEnhancer.Settings;
 using Verse;
@@ -9,15 +10,16 @@ namespace PerformanceEnhancer.Modules.Tps;
 
 /// <summary>
 /// OPT-TPS-12: Experimental opt-in parallel pawn ticking module (default OFF).
-/// Owns the shared <see cref="DeferredCommitQueue"/> barrier queue and checks
-/// for incompatible third-party parallel-tick mods before activating.
+/// Dispatches <see cref="Pawn"/> ticks from <see cref="TickList.Tick"/>
+/// across worker threads using <see cref="ParallelPawnDispatcher"/> while
+/// isolating <see cref="Rand"/>, deferring main-thread-only APIs via
+/// <see cref="DeferredCommitQueue"/>, and guarding audited hazard sites.
 /// </summary>
 public sealed class ParallelPawnTickModule : PatchModuleBase {
   public const string ModuleId = "OPT-TPS-12";
 
   /// <summary>
-  /// Known RimWorld 1.7 hazard sites requiring isolation prior to enabling
-  /// concurrent pawn ticks across arbitrary mod lists.
+  /// Known RimWorld 1.7 hazard sites guarded during concurrent pawn ticks.
   /// </summary>
   public static readonly string[] AuditedHazardSites = new[] {
     "ThingOwnerUtility",
@@ -25,11 +27,55 @@ public sealed class ParallelPawnTickModule : PatchModuleBase {
     "RegionListersUpdater",
     "SituationalThoughtHandler",
     "MapPawns",
+    "PawnsFinder",
     "DesignationManager",
     "MapDrawer",
     "WealthWatcher",
     "MemoryThoughtHandler",
-    "PawnRenderTree"
+    "PawnRenderTree",
+    "Pawn_HealthTracker",
+    "Reachability",
+    "RegionTraverser",
+    "Room",
+    "PawnPath",
+    "ThingGrid",
+    "JobMaker",
+    "UniqueIDsManager",
+    "Pawn_JobTracker",
+    "WorkGiver_DoBill",
+    "ResourceCounter",
+    "InteractionDef",
+    "MoteMaker",
+    "RealtimeMoteList",
+    "AbilityDef",
+    "FleckManager",
+    "BattleLog",
+    "GenPlace",
+    "HediffSet",
+    "ThoughtHandler",
+    "AttackTargetFinder",
+    "AttackTargetsCache",
+    "Verb",
+    "ShootLeanUtility",
+    "GenSight",
+    "Pawn_MeleeVerbs",
+    "CellFinder",
+    "Dijkstra",
+    "ToilMaker",
+    "SpouseRelationUtility",
+    "LovePartnerRelationUtility",
+    "PawnCapacitiesHandler",
+    "GenClosest",
+    "PawnDestinationReservationManager",
+    "EnrouteManager",
+    "PhysicalInteractionReservationManager",
+    "AttackTargetReservationManager",
+    "RecordDef",
+    "Building_Bed",
+    "TendUtility",
+    "Precept",
+    "PathFinder",
+    "PawnPathPool"
   };
 
   /// <summary>
@@ -39,6 +85,47 @@ public sealed class ParallelPawnTickModule : PatchModuleBase {
 
   private static int _maxDegreeOfParallelism =
     SettingsDefaults.DefaultParallelPawnTickCores;
+
+  private static AccessTools.FieldRef<TickList, TickerType>? _tickTypeRef;
+  private static AccessTools.FieldRef<TickList, List<List<Thing>>>?
+    _thingListsRef;
+  private static AccessTools.FieldRef<TickList, List<Thing>>?
+    _thingsToRegisterRef;
+  private static AccessTools.FieldRef<TickList, List<Thing>>?
+    _thingsToDeregisterRef;
+  private static volatile bool _active;
+
+  private static readonly Action<Exception> LogDeferredError =
+    static ex =>
+      Log.Error($"[PerformanceEnhancer] Deferred tick error: {ex}");
+
+  private static readonly Func<Pawn, int> PawnIdSelector =
+    static p => p.thingIDNumber;
+
+  private static readonly Action<Pawn> TickPawnAction =
+    static p => {
+      if (p.Destroyed) {
+        return;
+      }
+      try {
+        p.DoTick();
+      } catch (Exception ex) {
+        ParallelTickContext.RecordError();
+        string label = p.ToStringSafe();
+        IntVec3 pos = p.Position;
+        int id = p.thingIDNumber;
+        CommitQueue.Enqueue(() => {
+          string msg = $"Exception ticking {label} (at {pos}): {ex}";
+          if (Prefs.DevMode) {
+            Log.Error(msg);
+          } else {
+            Log.ErrorOnce(msg, id ^ 0x2277B91);
+          }
+        });
+      } finally {
+        ParallelHazardGuards.ClearWorkerHealthBuffers();
+      }
+    };
 
   /// <summary>
   /// Maximum number of CPU cores configured for parallel pawn ticks.
@@ -82,7 +169,6 @@ public sealed class ParallelPawnTickModule : PatchModuleBase {
   public override PatchApplyResult Apply(
     Harmony harmony,
     OptimizationSettings settings) {
-    _ = harmony;
     SetMaxDegreeOfParallelism(settings.ParallelPawnTickCores);
 
     if (HasIncompatibleParallelMod()) {
@@ -93,28 +179,160 @@ public sealed class ParallelPawnTickModule : PatchModuleBase {
           "Another parallel-tick mod is active; PE stays inactive."));
     }
 
-    // Full concurrent Pawn.Tick dispatch remains gated until all 10 hazard
-    // sites pass multi-hour soak tests on live 1.7.5041 colonies.
+    _tickTypeRef =
+      AccessTools.FieldRefAccess<TickList, TickerType>("tickType");
+    _thingListsRef =
+      AccessTools.FieldRefAccess<TickList, List<List<Thing>>>("thingLists");
+    _thingsToRegisterRef =
+      AccessTools.FieldRefAccess<TickList, List<Thing>>("thingsToRegister");
+    _thingsToDeregisterRef =
+      AccessTools.FieldRefAccess<TickList, List<Thing>>(
+        "thingsToDeregister");
+
+    int count = ParallelHazardGuards.ApplyAll(harmony);
+    count += HarmonyPatchHelper.PatchRequired(
+      harmony,
+      typeof(TickList),
+      nameof(TickList.Tick),
+      Type.EmptyTypes,
+      typeof(ParallelPawnTickModule),
+      prefix: nameof(PrefixTickListTick));
+
+    _active = true;
+    ParallelTickContext.ResetStats();
     return PatchApplyResult.Succeeded(
       this,
       new CompatDecision(
         CompatStatus.Active,
-        "Opt-in barrier infrastructure ready " +
-        $"(guarded safe mode, {MaxDegreeOfParallelism} cores)."),
-      0);
+        $"Parallel pawn tick dispatch active " +
+        $"({MaxDegreeOfParallelism} cores, {count} guards)."),
+      count);
   }
 
   /// <inheritdoc />
   public override void OnWorldOrMapReset() {
     CommitQueue.Clear();
+    ParallelTickContext.ResetStats();
   }
 
   /// <summary>
   /// Drains deferred main-thread actions queued during a parallel phase.
   /// </summary>
   public static void DrainDeferredActions() {
-    CommitQueue.DrainAll(static ex =>
-      Log.Error($"[PerformanceEnhancer] Deferred tick error: {ex}"));
+    int drained = CommitQueue.DrainAll(LogDeferredError);
+    ParallelTickContext.RecordDeferredDrained(drained);
+  }
+
+  private static bool PrefixTickListTick(TickList __instance) {
+    if (!_active || ParallelTickContext.InParallelPhase) {
+      return true;
+    }
+
+    int maxCores = MaxDegreeOfParallelism;
+    if (maxCores <= 1) {
+      return true;
+    }
+
+    if (_tickTypeRef!(__instance) != TickerType.Normal) {
+      return true;
+    }
+
+    List<List<Thing>> lists = _thingListsRef!(__instance);
+    if (lists.Count != 1) {
+      return true;
+    }
+
+    List<Thing> toRegister = _thingsToRegisterRef!(__instance);
+    List<Thing> toDeregister = _thingsToDeregisterRef!(__instance);
+    List<Thing> bucket = lists[0];
+
+    // Skip interception overhead when too few things could possibly run.
+    if (bucket.Count + toRegister.Count <
+        ParallelPawnDispatcher.MinItemsForParallel) {
+      return true;
+    }
+
+    // Apply pending registrations and deregistrations on the main thread
+    // using exact vanilla TickList semantics before snapshotting pawns.
+    if (toRegister.Count > 0) {
+      for (int i = 0; i < toRegister.Count; i++) {
+        bucket.Add(toRegister[i]);
+      }
+      toRegister.Clear();
+    }
+    if (toDeregister.Count > 0) {
+      for (int i = 0; i < toDeregister.Count; i++) {
+        bucket.Remove(toDeregister[i]);
+      }
+      toDeregister.Clear();
+    }
+
+    if (DebugSettings.fastEcology) {
+      Find.World?.tileTemperatures?.ClearCaches();
+    }
+
+    List<Pawn> pawns = ThreadStaticLists<Pawn>.Rent();
+    List<Thing> nonPawns = ThreadStaticLists<Thing>.Rent();
+    try {
+      int total = bucket.Count;
+      for (int i = 0; i < total; i++) {
+        Thing t = bucket[i];
+        if (t == null || t.Destroyed) {
+          continue;
+        }
+        if (t is Pawn p) {
+          pawns.Add(p);
+        } else {
+          nonPawns.Add(t);
+        }
+      }
+
+      // Tick non-pawn things sequentially on the main thread first to
+      // preserve vanilla environment updates before parallel pawn work.
+      TickNonPawnsSequential(nonPawns);
+
+      if (pawns.Count > 0) {
+        // Warm lazy Unity Texture2D caches on the main thread before workers
+        // invoke Ability.MoteTick() or InteractionDef.GetSymbol().
+        ParallelHazardGuards.PreloadMainThreadDefAssets();
+        int tick = Find.TickManager?.TicksGame ?? 0;
+        ParallelPawnDispatcher.Dispatch(
+          pawns,
+          tick,
+          maxCores,
+          PawnIdSelector,
+          TickPawnAction,
+          CommitQueue,
+          LogDeferredError);
+      }
+
+      return false;
+    } finally {
+      ThreadStaticLists<Pawn>.Return(pawns);
+      ThreadStaticLists<Thing>.Return(nonPawns);
+    }
+  }
+
+  private static void TickNonPawnsSequential(List<Thing> things) {
+    int count = things.Count;
+    for (int i = 0; i < count; i++) {
+      Thing t = things[i];
+      if (t.Destroyed) {
+        continue;
+      }
+      try {
+        t.DoTick();
+      } catch (Exception ex) {
+        string msg =
+          $"Exception ticking {t.ToStringSafe()} " +
+          $"(at {t.Position}): {ex}";
+        if (Prefs.DevMode) {
+          Log.Error(msg);
+        } else {
+          Log.ErrorOnce(msg, t.thingIDNumber ^ 0x2277B91);
+        }
+      }
+    }
   }
 
   private static bool HasIncompatibleParallelMod() {

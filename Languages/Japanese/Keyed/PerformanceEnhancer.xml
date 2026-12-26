@@ -84,7 +84,8 @@
 
   <PE_ExperimentalWarning>警告: 実験的機能は非決定性や他MODとの競合を引き起こす可能性があります。リスクを理解しセーブをバックアップしたうえで使用してください。</PE_ExperimentalWarning>
   <PE_EnableParallelPawnTicks>OPT-TPS-12: 実験的ポーン並列Tick</PE_EnableParallelPawnTicks>
-  <PE_EnableParallelPawnTicks_Tip>既定では無効です。本番コロニーでの有効化前に十分なハザード分離が必要です。</PE_EnableParallelPawnTicks_Tip>
+  <PE_EnableParallelPawnTicks_Tip>既定では無効です。スレッドローカルRNG・ハザード箇所の排他制御・メインスレッド遅延実行キューを用いてポーンTickを複数CPUコアへ分散します。</PE_EnableParallelPawnTicks_Tip>
   <PE_ParallelPawnTickCores>使用するCPUコア数: {0} / {1}</PE_ParallelPawnTickCores>
-  <PE_ParallelPawnTickCores_Tip>並列ポーンTickで使用するCPUコア数の上限です。変更は再起動不要で反映されます。</PE_ParallelPawnTickCores_Tip>
+  <PE_ParallelPawnTickCores_Tip>並列ポーンTickで使用するCPUコア数の上限です。1に設定すると逐次実行に戻ります。変更は再起動不要で反映されます。</PE_ParallelPawnTickCores_Tip>
+  <PE_ParallelPawnTickStats>稼働統計 — 直近バッチ: {0} ワーカー / {1} ポーン | 累計: {2} バッチ / {3} ポーン / 遅延 {4} / エラー {5}</PE_ParallelPawnTickStats>
 </LanguageData>

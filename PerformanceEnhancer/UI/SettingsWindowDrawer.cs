@@ -2,6 +2,7 @@ using System.Text;
 using PerformanceEnhancer.Compat;
 using PerformanceEnhancer.Core.Compat;
 using PerformanceEnhancer.Core.Diagnostics;
+using PerformanceEnhancer.Core.Parallel;
 using PerformanceEnhancer.Core.Settings;
 using PerformanceEnhancer.Modules;
 using PerformanceEnhancer.Modules.Tps;
@@ -316,6 +317,15 @@ public sealed class SettingsWindowDrawer {
       }
       Text.Font = GameFont.Tiny;
       listing.Label("PE_ParallelPawnTickCores_Tip".Translate());
+      listing.Gap(6f);
+      listing.Label(
+        "PE_ParallelPawnTickStats".Translate(
+          ParallelTickContext.LastWorkerCount,
+          ParallelTickContext.LastBatchPawnCount,
+          ParallelTickContext.TotalBatches,
+          ParallelTickContext.TotalPawnsProcessed,
+          ParallelTickContext.TotalDeferredActions,
+          ParallelTickContext.TotalErrors));
       Text.Font = GameFont.Small;
       ParallelPawnTickModule.SetMaxDegreeOfParallelism(
         s.ParallelPawnTickCores);
@@ -362,6 +372,13 @@ public sealed class SettingsWindowDrawer {
     sb.AppendLine(
       $"Parallel Pawn Tick Cores: {settings.ParallelPawnTickCores} / " +
       $"{SettingsDefaults.MaxParallelPawnTickCores}");
+    sb.AppendLine(
+      $"Parallel Stats: lastWorkers={ParallelTickContext.LastWorkerCount}," +
+      $" lastPawns={ParallelTickContext.LastBatchPawnCount}, " +
+      $"batches={ParallelTickContext.TotalBatches}, " +
+      $"pawns={ParallelTickContext.TotalPawnsProcessed}, " +
+      $"deferred={ParallelTickContext.TotalDeferredActions}, " +
+      $"errors={ParallelTickContext.TotalErrors}");
     foreach (PatchApplyResult r in registry.SnapshotResults()) {
       sb.AppendLine(
         $"- {r.ModuleId} ({r.SettingKey}): {r.Decision.Status} " +
