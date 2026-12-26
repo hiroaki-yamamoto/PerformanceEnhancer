@@ -191,7 +191,7 @@ public sealed class TextAndGrammarCacheModule : PatchModuleBase {
     }
     string? raw = taggedStr.RawText;
     if (string.IsNullOrEmpty(raw)) {
-      __result = raw ?? string.Empty;
+      __result = raw!;
       __state = false;
       return false;
     }
@@ -227,15 +227,15 @@ public sealed class TextAndGrammarCacheModule : PatchModuleBase {
   }
 
   private static bool PrefixMixedGeneric(
-    string name,
+    string typeName,
     ref Type? type,
     ref bool __result,
     ref bool __state) {
-    if (!_active || string.IsNullOrEmpty(name)) {
+    if (!_active || string.IsNullOrEmpty(typeName)) {
       __state = false;
       return true;
     }
-    if (GenericTypeCache.TryGetValue(name, out Type? cached)) {
+    if (GenericTypeCache.TryGetValue(typeName, out Type? cached)) {
       type = cached;
       __result = cached != null;
       __state = false;
@@ -248,14 +248,14 @@ public sealed class TextAndGrammarCacheModule : PatchModuleBase {
   }
 
   private static void PostfixMixedGeneric(
-    string name,
+    string typeName,
     Type? type,
     bool __result,
     bool __state) {
-    if (!__state || string.IsNullOrEmpty(name)) {
+    if (!__state || string.IsNullOrEmpty(typeName)) {
       return;
     }
-    GenericTypeCache[name] = __result ? type : null;
+    GenericTypeCache[typeName] = __result ? type : null;
   }
 }
 

@@ -59,14 +59,25 @@ public sealed class ThoughtIndexModule : PatchModuleBase {
     }
     List<Thought_Situational> cached = _cachedThoughtsRef!(__instance);
     int count = cached.Count;
+    bool foundAny = false;
     for (int i = 0; i < count; i++) {
       Thought_Situational t = cached[i];
       if (t.def == def && t.Active) {
-        thoughts.Add(t);
+        t.RecalculateState();
+        if (t.Active) {
+          foundAny = true;
+          thoughts.Add(t);
+        }
       }
     }
-    ModuleDiagnostics.RecordHit(ModuleId);
-    return false;
+    if (foundAny) {
+      ModuleDiagnostics.RecordHit(ModuleId);
+      return false;
+    }
+    // Preserve vanilla TryCreateThought(def) when no active cached thought
+    // matched (or when RecalculateState deactivated all matches).
+    ModuleDiagnostics.RecordMiss(ModuleId);
+    return true;
   }
 }
 
@@ -108,12 +119,12 @@ public sealed class ColonyAggregateCacheModule : PatchModuleBase {
   }
 
   private static bool PrefixChildrenEnslavedCount(
-    Pawn p,
+    Pawn parent,
     ref int __result) {
-    if (!_active || p?.relations == null) {
+    if (!_active || parent?.relations == null) {
       return true;
     }
-    List<DirectPawnRelation> rels = p.relations.DirectRelations;
+    List<DirectPawnRelation> rels = parent.relations.DirectRelations;
     int total = 0;
     for (int i = 0; i < rels.Count; i++) {
       DirectPawnRelation rel = rels[i];

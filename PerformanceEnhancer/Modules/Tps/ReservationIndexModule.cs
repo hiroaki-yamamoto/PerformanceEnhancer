@@ -23,6 +23,7 @@ public sealed class ReservationIndexModule : PatchModuleBase {
     public readonly ReservationBucketIndex<ReservationManager.Reservation>
       Index = new();
     public int SyncedCount = -1;
+    public int MutationVersion;
   }
 
   private static readonly ConditionalWeakTable<ReservationManager,
@@ -56,16 +57,20 @@ public sealed class ReservationIndexModule : PatchModuleBase {
     Type patch = typeof(ReservationIndexModule);
     int count = 0;
 
-    // Mutation sync hooks
+    // Mutation sync hooks (capture pre-call state so nested mutations inside
+    // MapEvents or foreign patches never leave the index silently desynced).
     count += HarmonyPatchHelper.PatchRequired(
       harmony, target, nameof(ReservationManager.Reserve), null, patch,
+      prefix: nameof(CaptureBeforeReserve),
       postfix: nameof(SyncAfterReserve));
     count += HarmonyPatchHelper.PatchRequired(
       harmony, target, nameof(ReservationManager.Release), null, patch,
       postfix: nameof(SyncInvalidate));
     count += HarmonyPatchHelper.PatchRequired(
       harmony, target, nameof(ReservationManager.ReleaseAllForTarget), null,
-      patch, postfix: nameof(SyncAfterReleaseTarget));
+      patch,
+      prefix: nameof(CaptureBeforeReleaseTarget),
+      postfix: nameof(SyncAfterReleaseTarget));
     count += HarmonyPatchHelper.PatchRequired(
       harmony, target, nameof(ReservationManager.ReleaseClaimedBy), null,
       patch, postfix: nameof(SyncInvalidate));
@@ -98,18 +103,30 @@ public sealed class ReservationIndexModule : PatchModuleBase {
       },
       patch,
       prefix: nameof(PrefixTryGetReserver));
-    count += HarmonyPatchHelper.PatchRequired(
-      harmony, target, nameof(ReservationManager.CanReserve),
-      new[] {
-        typeof(Pawn),
-        typeof(LocalTargetInfo),
-        typeof(int),
-        typeof(int),
-        typeof(ReservationLayerDef),
-        typeof(bool)
-      },
-      patch,
-      prefix: nameof(PrefixCanReserveFastExit));
+
+    // Only short-circuit CanReserve when no foreign mod patches CanReserve
+    // or Reserve, because returning false from a Prefix skips foreign
+    // Harmony prefixes and transpilers (e.g., PUAHSharedStorage).
+    Type[] canReserveArgs = {
+      typeof(Pawn),
+      typeof(LocalTargetInfo),
+      typeof(int),
+      typeof(int),
+      typeof(ReservationLayerDef),
+      typeof(bool)
+    };
+    System.Reflection.MethodInfo canReserveMethod =
+      HarmonyPatchHelper.RequireMethod(
+        target, nameof(ReservationManager.CanReserve), canReserveArgs);
+    System.Reflection.MethodInfo reserveMethod =
+      HarmonyPatchHelper.RequireMethod(
+        target, nameof(ReservationManager.Reserve));
+    if (!HasForeignPatches(canReserveMethod) &&
+        !HasForeignPatches(reserveMethod)) {
+      count += HarmonyPatchHelper.PatchRequired(
+        harmony, target, nameof(ReservationManager.CanReserve),
+        canReserveArgs, patch, prefix: nameof(PrefixCanReserveFastExit));
+    }
 
     _active = true;
     return PatchApplyResult.Succeeded(this, CompatDecision.Active, count);
@@ -146,9 +163,56 @@ public sealed class ReservationIndexModule : PatchModuleBase {
     return state.Index.GetSnapshot(MakeKey(target));
   }
 
+  private readonly record struct MutationSnapshot(
+    bool Tracked,
+    int Version,
+    int Count);
+
+  private static bool HasForeignPatches(System.Reflection.MethodBase method) {
+    Patches? info = Harmony.GetPatchInfo(method);
+    if (info == null) {
+      return false;
+    }
+    string self = Bootstrap.PatchBootstrap.HarmonyId;
+    return HasForeignOwner(info.Prefixes, self) ||
+      HasForeignOwner(info.Postfixes, self) ||
+      HasForeignOwner(info.Transpilers, self) ||
+      HasForeignOwner(info.Finalizers, self);
+  }
+
+  private static bool HasForeignOwner(
+    System.Collections.ObjectModel.ReadOnlyCollection<Patch>? patches,
+    string selfOwner) {
+    if (patches == null) {
+      return false;
+    }
+    for (int i = 0; i < patches.Count; i++) {
+      if (!string.Equals(
+          patches[i].owner, selfOwner, StringComparison.Ordinal)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static void CaptureBeforeReserve(
+    ReservationManager __instance,
+    out MutationSnapshot __state) {
+    if (!_active ||
+        !States.TryGetValue(__instance, out ManagerState? state)) {
+      __state = default;
+      return;
+    }
+    lock (state.SyncGate) {
+      __state = new MutationSnapshot(
+        true, state.MutationVersion, state.SyncedCount);
+    }
+  }
+
   private static void SyncAfterReserve(
     ReservationManager __instance,
-    bool __result) {
+    bool __result,
+    MutationSnapshot __state) {
     if (!_active || !__result) {
       return;
     }
@@ -156,19 +220,40 @@ public sealed class ReservationIndexModule : PatchModuleBase {
     List<ReservationManager.Reservation> list = _reservationsRef!(__instance);
     lock (state.SyncGate) {
       int count = list.Count;
-      if (count > 0 && state.SyncedCount == count - 1) {
+      if (__state.Tracked &&
+          __state.Version == state.MutationVersion &&
+          __state.Count >= 0 &&
+          count == __state.Count + 1 &&
+          state.SyncedCount == __state.Count) {
         ReservationManager.Reservation added = list[count - 1];
         state.Index.Add(MakeKey(added.Target), added);
+        state.MutationVersion++;
         Volatile.Write(ref state.SyncedCount, count);
         return;
       }
+      state.MutationVersion++;
       Volatile.Write(ref state.SyncedCount, -1);
+    }
+  }
+
+  private static void CaptureBeforeReleaseTarget(
+    ReservationManager __instance,
+    out MutationSnapshot __state) {
+    if (!_active ||
+        !States.TryGetValue(__instance, out ManagerState? state)) {
+      __state = default;
+      return;
+    }
+    lock (state.SyncGate) {
+      __state = new MutationSnapshot(
+        true, state.MutationVersion, _reservationsRef!(__instance).Count);
     }
   }
 
   private static void SyncAfterReleaseTarget(
     ReservationManager __instance,
-    Thing t) {
+    Thing t,
+    MutationSnapshot __state) {
     if (!_active || t == null) {
       return;
     }
@@ -176,12 +261,20 @@ public sealed class ReservationIndexModule : PatchModuleBase {
       return;
     }
     lock (state.SyncGate) {
-      if (state.SyncedCount < 0) {
+      state.MutationVersion++;
+      if (!__state.Tracked || state.SyncedCount < 0) {
+        Volatile.Write(ref state.SyncedCount, -1);
         return;
       }
-      state.Index.RemoveAllForTarget(TargetKey.ForThing(t.thingIDNumber));
-      Volatile.Write(
-        ref state.SyncedCount, _reservationsRef!(__instance).Count);
+      int removed = state.Index.RemoveAllForTarget(
+        TargetKey.ForThing(t.thingIDNumber));
+      int afterCount = _reservationsRef!(__instance).Count;
+      if (state.MutationVersion == __state.Version + 1 &&
+          removed == __state.Count - afterCount) {
+        Volatile.Write(ref state.SyncedCount, afterCount);
+        return;
+      }
+      Volatile.Write(ref state.SyncedCount, -1);
     }
   }
 
@@ -190,7 +283,10 @@ public sealed class ReservationIndexModule : PatchModuleBase {
       return;
     }
     if (States.TryGetValue(__instance, out ManagerState? state)) {
-      Volatile.Write(ref state.SyncedCount, -1);
+      lock (state.SyncGate) {
+        state.MutationVersion++;
+        Volatile.Write(ref state.SyncedCount, -1);
+      }
     }
   }
 
@@ -214,7 +310,12 @@ public sealed class ReservationIndexModule : PatchModuleBase {
     if (!_active) {
       return true;
     }
-    reserversOut.Clear();
+    Map? map = _mapRef!(__instance);
+    if (map == null || reserversOut == null) {
+      return true;
+    }
+    map.physicalInteractionReservationManager.ReserversOf(
+      target, reserversOut);
     ReservationManager.Reservation[] bucket = GetBucket(__instance, target);
     for (int i = 0; i < bucket.Length; i++) {
       Pawn? claimant = bucket[i].Claimant;
@@ -234,9 +335,15 @@ public sealed class ReservationIndexModule : PatchModuleBase {
     if (!_active) {
       return true;
     }
+    if (!target.IsValid) {
+      __result = false;
+      ModuleDiagnostics.RecordHit(ModuleId);
+      return false;
+    }
     ReservationManager.Reservation[] bucket = GetBucket(__instance, target);
     for (int i = 0; i < bucket.Length; i++) {
-      if (bucket[i].Faction == faction) {
+      Pawn? claimant = bucket[i].Claimant;
+      if (claimant != null && claimant.Faction == faction) {
         __result = true;
         ModuleDiagnostics.RecordHit(ModuleId);
         return false;
@@ -256,11 +363,17 @@ public sealed class ReservationIndexModule : PatchModuleBase {
     if (!_active) {
       return true;
     }
+    if (!target.IsValid) {
+      reserver = null;
+      __result = false;
+      ModuleDiagnostics.RecordHit(ModuleId);
+      return false;
+    }
     ReservationManager.Reservation[] bucket = GetBucket(__instance, target);
     for (int i = 0; i < bucket.Length; i++) {
-      ReservationManager.Reservation r = bucket[i];
-      if (r.Faction == faction) {
-        reserver = r.Claimant;
+      Pawn? claimant = bucket[i].Claimant;
+      if (claimant != null && claimant.Faction == faction) {
+        reserver = claimant;
         __result = true;
         ModuleDiagnostics.RecordHit(ModuleId);
         return false;
@@ -281,37 +394,48 @@ public sealed class ReservationIndexModule : PatchModuleBase {
     ReservationLayerDef? layer,
     bool ignoreOtherReservations,
     ref bool __result) {
+    _ = layer;
     if (!_active || ignoreOtherReservations || claimant == null) {
+      return true;
+    }
+    Map? map = _mapRef!(__instance);
+    if (map == null || !claimant.Spawned || claimant.Map != map) {
       return true;
     }
     if (!target.IsValid || claimant.Destroyed) {
       return true;
     }
-    Map? map = _mapRef!(__instance);
-    if (map == null || (target.HasThing && target.Thing.Destroyed)) {
+    if (target.HasThing) {
+      Thing t = target.Thing;
+      if (t == null || t.Destroyed || !t.Spawned || t.MapHeld != map) {
+        return true;
+      }
+      // Buildings with interaction cells also validate the cell/edifice.
+      if (t is Building b && b.def != null && b.def.hasInteractionCell) {
+        return true;
+      }
+      int needed = stackCount == ReservationManager.StackCount_All
+        ? t.stackCount
+        : stackCount;
+      if (needed > t.stackCount || needed <= 0) {
+        return true;
+      }
+    } else if (stackCount != ReservationManager.StackCount_All &&
+        stackCount <= 0) {
+      return true;
+    }
+    PhysicalInteractionReservationManager phys =
+      map.physicalInteractionReservationManager;
+    if (phys != null &&
+        phys.IsReserved(target) &&
+        !phys.IsReservedBy(claimant, target)) {
       return true;
     }
     ReservationManager.Reservation[] bucket = GetBucket(__instance, target);
-    if (bucket.Length == 0) {
-      // No active reservations on this target: fast-exit without scanning
-      // the full map reservation list once vanilla stack/spawn sanity holds.
-      if (target.HasThing) {
-        Thing t = target.Thing;
-        if (!t.Spawned || t.MapHeld != map) {
-          return true;
-        }
-        int needed = stackCount == ReservationManager.StackCount_All
-          ? t.stackCount
-          : stackCount;
-        if (needed > t.stackCount || needed <= 0) {
-          return true;
-        }
-      }
-      if (maxPawns >= 1) {
-        __result = true;
-        ModuleDiagnostics.RecordHit(ModuleId);
-        return false;
-      }
+    if (bucket.Length == 0 && maxPawns >= 1) {
+      __result = true;
+      ModuleDiagnostics.RecordHit(ModuleId);
+      return false;
     }
     ModuleDiagnostics.RecordMiss(ModuleId);
     return true;

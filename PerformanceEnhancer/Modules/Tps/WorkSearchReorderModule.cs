@@ -74,28 +74,42 @@ public sealed class WorkSearchReorderModule : PatchModuleBase {
     Reachability __instance,
     IntVec3 start,
     LocalTargetInfo dest,
+    PathEndMode peMode,
+    TraverseParms traverseParams,
     ref bool __result) {
     if (!_active) {
       return true;
+    }
+    Map? map = _mapRef!(__instance);
+    if (map == null) {
+      return true;
+    }
+    // Preserve vanilla CanReachImmediate precedence before invalid/bounds
+    // checks, and never reject unspawned held things whose MapHeld matches.
+    Pawn? pawn = traverseParams.pawn;
+    if (pawn != null && (!pawn.Spawned || pawn.Map != map)) {
+      return true;
+    }
+    if (ReachabilityImmediate.CanReachImmediate(
+        start, dest, map, peMode, pawn)) {
+      __result = true;
+      ModuleDiagnostics.RecordHit(ModuleId);
+      return false;
     }
     if (!dest.IsValid) {
       __result = false;
       ModuleDiagnostics.RecordHit(ModuleId);
       return false;
     }
-    Map? map = _mapRef!(__instance);
-    if (map == null || !start.InBounds(map) || !dest.Cell.InBounds(map)) {
+    if (dest.HasThing && dest.Thing.MapHeld != map) {
       __result = false;
       ModuleDiagnostics.RecordHit(ModuleId);
       return false;
     }
-    if (dest.HasThing) {
-      Thing t = dest.Thing;
-      if (t == null || t.Destroyed || !t.Spawned || t.MapHeld != map) {
-        __result = false;
-        ModuleDiagnostics.RecordHit(ModuleId);
-        return false;
-      }
+    if (!start.InBounds(map) || !dest.Cell.InBounds(map)) {
+      __result = false;
+      ModuleDiagnostics.RecordHit(ModuleId);
+      return false;
     }
     ModuleDiagnostics.RecordMiss(ModuleId);
     return true;

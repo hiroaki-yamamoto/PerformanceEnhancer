@@ -19,8 +19,9 @@ namespace PerformanceEnhancer.Modules.Tps;
 public sealed class RegionUpdateSkipModule : PatchModuleBase {
   public const string ModuleId = "OPT-TPS-09a";
 
-  private sealed class RegionEntry(Map map, Region region) {
+  private sealed class RegionEntry(Map map, IntVec3 cell, Region region) {
     public readonly Map Map = map;
+    public readonly IntVec3 Cell = cell;
     public readonly Region Region = region;
   }
 
@@ -84,15 +85,18 @@ public sealed class RegionUpdateSkipModule : PatchModuleBase {
       return false;
     }
 
-    // Fast path for single-cell things whose valid region is unchanged.
+    // Fast path for single-cell things still on the exact same cell and
+    // valid region. CanRegisterInAdjacentRegions is always true in 1.7, so
+    // matching only the center region would skip adjacent-region updates.
     IntVec2 size = thing.def.size;
-    if (size.x == 1 && size.z == 1 && thing.Position.InBounds(map)) {
-      Region? current = map.regionGrid.GetValidRegionAt_NoRebuild(
-        thing.Position);
+    IntVec3 pos = thing.Position;
+    if (size.x == 1 && size.z == 1 && pos.InBounds(map)) {
+      Region? current = map.regionGrid.GetValidRegionAt_NoRebuild(pos);
       if (current != null && Stamps.TryGetValue(thing, out StampBox? box)) {
         RegionEntry? entry = Volatile.Read(ref box.Current);
         if (entry != null &&
             ReferenceEquals(entry.Map, map) &&
+            entry.Cell == pos &&
             ReferenceEquals(entry.Region, current) &&
             current.ListerThings.Contains(thing)) {
           ModuleDiagnostics.RecordHit(ModuleId);
@@ -113,7 +117,8 @@ public sealed class RegionUpdateSkipModule : PatchModuleBase {
       }
       if (size.x == 1 && size.z == 1 && scratch.Count == 1) {
         StampBox box = Stamps.GetOrCreateValue(thing);
-        Volatile.Write(ref box.Current, new RegionEntry(map, scratch[0]));
+        Volatile.Write(
+          ref box.Current, new RegionEntry(map, pos, scratch[0]));
       }
       ModuleDiagnostics.RecordMiss(ModuleId);
       return false;

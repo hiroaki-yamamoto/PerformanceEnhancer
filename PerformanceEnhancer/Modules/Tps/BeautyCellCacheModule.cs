@@ -265,8 +265,8 @@ public sealed class BeautyCellCacheModule : PatchModuleBase {
   }
 
   private static void OnPollutionChanged(
-    PollutionGrid __instance, IntVec3 c) =>
-    InvalidateCell(_pollutionMapRef!(__instance), c);
+    PollutionGrid __instance, IntVec3 cell) =>
+    InvalidateCell(_pollutionMapRef!(__instance), cell);
 
   private static void OnSlotChanged(
     HaulDestinationManager __instance, IntVec3 c) =>

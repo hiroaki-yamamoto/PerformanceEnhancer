@@ -169,16 +169,26 @@ public sealed class StatCacheModule : PatchModuleBase {
       return true;
     }
 
-    WorkerCache cache = WorkerCaches.GetOrCreateValue(__instance);
-    var key = new StatKey(thing.thingIDNumber, applyPostProcess);
-    int tick = Find.TickManager?.TicksGame ?? 0;
     bool immutable = stat.immutable;
+    if (!immutable && cacheStaleAfterTicks <= 0) {
+      __state = default;
+      return true;
+    }
+
+    WorkerCache cache = WorkerCaches.GetOrCreateValue(__instance);
+    // Vanilla non-immutable StatWorker.GetValue always evaluates with
+    // applyPostProcess = true regardless of the caller argument.
+    var key = new StatKey(
+      thing.thingIDNumber, immutable ? applyPostProcess : true);
+    int tick = Find.TickManager?.TicksGame ?? 0;
     int version = immutable
       ? Volatile.Read(ref cache.Version)
       : HashCode.Combine(
         Volatile.Read(ref cache.Version),
         Volatile.Read(ref _globalVersion));
-    int maxAge = immutable ? int.MaxValue : cacheStaleAfterTicks;
+    // Vanilla checks (tick - entry.gameTick) < cacheStaleAfterTicks.
+    // ShardedVersionedCache.TryGet uses <=, so subtract 1 for exact parity.
+    int maxAge = immutable ? int.MaxValue : cacheStaleAfterTicks - 1;
 
     if (cache.Values.TryGet(key, version, tick, maxAge, out float cached)) {
       __result = cached;
