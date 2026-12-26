@@ -68,6 +68,15 @@ public sealed class ReservationBucketIndexTests {
         Array.Empty<FakeEntry>(),
         static e => TargetKey.ForThing(e.Group)));
     Assert.Equal(0, index.Count);
+
+    // Repeated empty rebuild/clear stays clean and idempotent.
+    Assert.Equal(
+      0,
+      index.Rebuild(
+        Array.Empty<FakeEntry>(),
+        static e => TargetKey.ForThing(e.Group)));
+    index.Clear();
+    Assert.Equal(0, index.Count);
   }
 
   [Fact]

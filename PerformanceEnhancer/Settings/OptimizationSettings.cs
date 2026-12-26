@@ -61,7 +61,7 @@ public sealed class OptimizationSettings : ModSettings {
   /// diverge from boot state.
   /// </summary>
   public void CaptureBootSnapshot() {
-    _bootSnapshot = CloneValues();
+    Volatile.Write(ref _bootSnapshot, CloneValues());
   }
 
   /// <summary>
@@ -69,7 +69,7 @@ public sealed class OptimizationSettings : ModSettings {
   /// snapshot captured at startup.
   /// </summary>
   public bool HasPendingRestart() {
-    OptimizationSettings? boot = _bootSnapshot;
+    OptimizationSettings? boot = Volatile.Read(ref _bootSnapshot);
     if (boot == null) {
       return false;
     }

@@ -159,19 +159,8 @@ public sealed class PathFinderPoolingModule : PatchModuleBase {
   public override PatchApplyResult Apply(
     Harmony harmony,
     OptimizationSettings settings) {
-    MethodInfo? findPathNow = null;
-    foreach (MethodInfo m in AccessTools.GetDeclaredMethods(
-        typeof(PathFinder))) {
-      if (m.Name == nameof(PathFinder.FindPathNow) &&
-          m.GetParameters().Length == 6) {
-        findPathNow = m;
-        break;
-      }
-    }
-    if (findPathNow == null) {
-      throw new MissingMethodException(
-        nameof(PathFinder), nameof(PathFinder.FindPathNow));
-    }
+    MethodInfo findPathNow = HarmonyPatchHelper.RequireMethodByArity(
+      typeof(PathFinder), nameof(PathFinder.FindPathNow), 6);
 
     harmony.Patch(
       findPathNow,

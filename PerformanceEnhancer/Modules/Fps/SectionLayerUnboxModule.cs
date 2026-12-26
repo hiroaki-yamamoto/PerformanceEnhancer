@@ -68,8 +68,10 @@ public sealed class SectionLayerUnboxModule : PatchModuleBase {
       //   box <EnumType>
       //   call Enum::HasFlag
       if (list[i].opcode == OpCodes.Box &&
+          IsInt32CompatibleEnum(list[i].operand) &&
           IsLdcI4(list[i + 1].opcode) &&
           list[i + 2].opcode == OpCodes.Box &&
+          Equals(list[i].operand, list[i + 2].operand) &&
           list[i + 3].Calls(enumHasFlag)) {
         list[i].opcode = OpCodes.Nop;
         list[i].operand = null;
@@ -82,6 +84,14 @@ public sealed class SectionLayerUnboxModule : PatchModuleBase {
     }
 
     return list;
+  }
+
+  private static bool IsInt32CompatibleEnum(object? operand) {
+    if (operand is not Type t || !t.IsEnum) {
+      return false;
+    }
+    Type underlying = Enum.GetUnderlyingType(t);
+    return underlying != typeof(long) && underlying != typeof(ulong);
   }
 
   private static bool IsLdcI4(OpCode op) {

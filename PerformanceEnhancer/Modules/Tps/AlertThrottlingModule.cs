@@ -1,4 +1,5 @@
 using HarmonyLib;
+using PerformanceEnhancer.Compat;
 using PerformanceEnhancer.Core.Compat;
 using PerformanceEnhancer.Core.Diagnostics;
 using PerformanceEnhancer.Core.Settings;
@@ -56,7 +57,7 @@ public sealed class AlertThrottlingModule : PatchModuleBase {
 
     return PatchApplyResult.Succeeded(
       this,
-      ResolveCompat(Compat.MissileGirlCompat.Current, settings),
+      ResolveCompat(MissileGirlCompat.Current, settings),
       count);
   }
 

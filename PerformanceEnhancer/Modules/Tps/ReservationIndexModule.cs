@@ -234,9 +234,9 @@ public sealed class ReservationIndexModule : PatchModuleBase {
         return;
       }
       state.MutationVersion++;
-      if (state.SyncedCount != count) {
-        Volatile.Write(ref state.SyncedCount, -1);
-      }
+      // Any non-incremental mutation (replacement, nested release, or
+      // foreign patch rewrite) must force a clean rebuild on next lookup.
+      Volatile.Write(ref state.SyncedCount, -1);
     }
   }
 
@@ -400,10 +400,8 @@ public sealed class ReservationIndexModule : PatchModuleBase {
     LocalTargetInfo target,
     int maxPawns,
     int stackCount,
-    ReservationLayerDef? layer,
     bool ignoreOtherReservations,
     ref bool __result) {
-    _ = layer;
     if (!_active || ignoreOtherReservations || claimant == null) {
       return true;
     }

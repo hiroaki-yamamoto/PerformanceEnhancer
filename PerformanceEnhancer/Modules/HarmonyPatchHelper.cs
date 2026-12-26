@@ -32,6 +32,29 @@ internal static class HarmonyPatchHelper {
   }
 
   /// <summary>
+  /// Resolves a declared method on <paramref name="targetType"/> matching
+  /// <paramref name="methodName"/> and exact parameter count
+  /// <paramref name="parameterCount"/>, or throws
+  /// <see cref="MissingMethodException"/>.
+  /// </summary>
+  /// <param name="targetType">Declaring type of the target method.</param>
+  /// <param name="methodName">Exact method name.</param>
+  /// <param name="parameterCount">Expected parameter count.</param>
+  /// <returns>Resolved <see cref="MethodInfo"/>.</returns>
+  public static MethodInfo RequireMethodByArity(
+    Type targetType,
+    string methodName,
+    int parameterCount) {
+    foreach (MethodInfo method in AccessTools.GetDeclaredMethods(targetType)) {
+      if (method.Name == methodName &&
+          method.GetParameters().Length == parameterCount) {
+        return method;
+      }
+    }
+    throw new MissingMethodException(targetType.FullName, methodName);
+  }
+
+  /// <summary>
   /// Applies a prefix, postfix, transpiler, and/or finalizer patch to a
   /// required method and returns <c>1</c> for patch counting.
   /// </summary>
@@ -57,7 +80,8 @@ internal static class HarmonyPatchHelper {
     string? finalizer = null) {
     MethodInfo method = RequireMethod(targetType, methodName, parameters);
     ApplyPatch(
-      harmony, method, patchType, prefix, postfix, transpiler, finalizer);
+      harmony, method, patchType, prefix, postfix, transpiler, finalizer,
+      prefixPriority: null, finalizerPriority: null);
     return 1;
   }
 
@@ -74,6 +98,10 @@ internal static class HarmonyPatchHelper {
   /// <param name="postfix">Optional postfix method name.</param>
   /// <param name="transpiler">Optional transpiler method name.</param>
   /// <param name="finalizer">Optional finalizer method name.</param>
+  /// <param name="prefixPriority">Optional Harmony prefix priority.</param>
+  /// <param name="finalizerPriority">
+  /// Optional Harmony finalizer priority.
+  /// </param>
   /// <returns><c>1</c> if patched, otherwise <c>0</c>.</returns>
   public static int PatchOptional(
     Harmony harmony,
@@ -84,14 +112,70 @@ internal static class HarmonyPatchHelper {
     string? prefix = null,
     string? postfix = null,
     string? transpiler = null,
-    string? finalizer = null) {
+    string? finalizer = null,
+    int? prefixPriority = null,
+    int? finalizerPriority = null) {
     MethodInfo? method = ResolveMethod(targetType, methodName, parameters);
     if (method == null) {
       return 0;
     }
     ApplyPatch(
-      harmony, method, patchType, prefix, postfix, transpiler, finalizer);
+      harmony, method, patchType, prefix, postfix, transpiler, finalizer,
+      prefixPriority, finalizerPriority);
     return 1;
+  }
+
+  /// <summary>
+  /// Applies the specified Harmony patch handlers to every concrete,
+  /// non-generic-definition overload of <paramref name="methodName"/>
+  /// declared on <paramref name="targetType"/>.
+  /// </summary>
+  /// <param name="harmony">Harmony host instance.</param>
+  /// <param name="targetType">Declaring type of target overloads.</param>
+  /// <param name="methodName">Exact method name to match.</param>
+  /// <param name="patchType">Type declaring patch handler methods.</param>
+  /// <param name="prefix">Optional prefix method name.</param>
+  /// <param name="postfix">Optional postfix method name.</param>
+  /// <param name="transpiler">Optional transpiler method name.</param>
+  /// <param name="finalizer">Optional finalizer method name.</param>
+  /// <param name="prefixPriority">Optional Harmony prefix priority.</param>
+  /// <param name="finalizerPriority">
+  /// Optional Harmony finalizer priority.
+  /// </param>
+  /// <returns>Number of overloads patched.</returns>
+  public static int PatchAllOverloads(
+    Harmony harmony,
+    Type targetType,
+    string methodName,
+    Type patchType,
+    string? prefix = null,
+    string? postfix = null,
+    string? transpiler = null,
+    string? finalizer = null,
+    int? prefixPriority = null,
+    int? finalizerPriority = null) {
+    HarmonyMethod? prefixHm = CreateMethod(patchType, prefix, prefixPriority);
+    HarmonyMethod? postfixHm = CreateMethod(patchType, postfix, null);
+    HarmonyMethod? transpilerHm = CreateMethod(patchType, transpiler, null);
+    HarmonyMethod? finalizerHm = CreateMethod(
+      patchType, finalizer, finalizerPriority);
+
+    int count = 0;
+    foreach (MethodInfo method in AccessTools.GetDeclaredMethods(targetType)) {
+      if (method.Name != methodName ||
+          method.IsAbstract ||
+          method.IsGenericMethodDefinition) {
+        continue;
+      }
+      harmony.Patch(
+        method,
+        prefix: prefixHm,
+        postfix: postfixHm,
+        transpiler: transpilerHm,
+        finalizer: finalizerHm);
+      count++;
+    }
+    return count;
   }
 
   private static MethodInfo? ResolveMethod(
@@ -103,6 +187,20 @@ internal static class HarmonyPatchHelper {
       : AccessTools.Method(targetType, methodName, parameters);
   }
 
+  private static HarmonyMethod? CreateMethod(
+    Type patchType,
+    string? methodName,
+    int? priority) {
+    if (methodName == null) {
+      return null;
+    }
+    var hm = new HarmonyMethod(patchType, methodName);
+    if (priority.HasValue) {
+      hm.priority = priority.Value;
+    }
+    return hm;
+  }
+
   private static void ApplyPatch(
     Harmony harmony,
     MethodInfo method,
@@ -110,18 +208,14 @@ internal static class HarmonyPatchHelper {
     string? prefix,
     string? postfix,
     string? transpiler,
-    string? finalizer) {
+    string? finalizer,
+    int? prefixPriority,
+    int? finalizerPriority) {
     harmony.Patch(
       method,
-      prefix: prefix != null ? new HarmonyMethod(patchType, prefix) : null,
-      postfix: postfix != null
-        ? new HarmonyMethod(patchType, postfix)
-        : null,
-      transpiler: transpiler != null
-        ? new HarmonyMethod(patchType, transpiler)
-        : null,
-      finalizer: finalizer != null
-        ? new HarmonyMethod(patchType, finalizer)
-        : null);
+      prefix: CreateMethod(patchType, prefix, prefixPriority),
+      postfix: CreateMethod(patchType, postfix, null),
+      transpiler: CreateMethod(patchType, transpiler, null),
+      finalizer: CreateMethod(patchType, finalizer, finalizerPriority));
   }
 }

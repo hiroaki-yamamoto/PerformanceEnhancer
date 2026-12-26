@@ -6,6 +6,8 @@ namespace PerformanceEnhancer.Core.Parallel;
 /// deferred action draining.
 /// </summary>
 public static class ParallelPawnDispatcher {
+  private static ParallelOptions? _cachedOptions;
+
   /// <summary>
   /// Minimum item count required before dispatching work onto the thread pool
   /// so small colonies avoid scheduling overhead.
@@ -60,9 +62,7 @@ public static class ParallelPawnDispatcher {
     }
 
     try {
-      var options = new ParallelOptions {
-        MaxDegreeOfParallelism = maxDegreeOfParallelism
-      };
+      ParallelOptions options = GetOrCreateOptions(maxDegreeOfParallelism);
       System.Threading.Tasks.Parallel.For(0, count, options, i => {
         T item = items[i];
         int entityId = idSelector(item);
@@ -85,6 +85,20 @@ public static class ParallelPawnDispatcher {
     int drained = commitQueue.DrainAll(onError);
     ParallelTickContext.RecordDeferredDrained(drained);
     return true;
+  }
+
+  private static ParallelOptions GetOrCreateOptions(
+    int maxDegreeOfParallelism) {
+    ParallelOptions? cached = Volatile.Read(ref _cachedOptions);
+    if (cached != null &&
+        cached.MaxDegreeOfParallelism == maxDegreeOfParallelism) {
+      return cached;
+    }
+    var created = new ParallelOptions {
+      MaxDegreeOfParallelism = maxDegreeOfParallelism
+    };
+    Volatile.Write(ref _cachedOptions, created);
+    return created;
   }
 
   private static void RunSequential<T>(

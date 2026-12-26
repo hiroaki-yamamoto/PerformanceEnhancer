@@ -121,6 +121,7 @@ public sealed class StatCacheModule : PatchModuleBase {
     ref float __result,
     ref LookupState __state) {
     if (!_active || thing == null ||
+        thing.thingIDNumber < 0 ||
         cacheStaleAfterTicks == StatWorker.IGNORE_CACHE) {
       __state = default;
       return true;

@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace PerformanceEnhancer.Core.Parallel;
 
 /// <summary>
@@ -36,25 +38,48 @@ public static class ParallelTickContext {
   /// <summary>
   /// Gets whether a parallel pawn tick phase is currently executing.
   /// </summary>
-  public static bool InParallelPhase =>
-    Volatile.Read(ref _inParallelPhase) != 0;
+  public static bool InParallelPhase {
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    get => Volatile.Read(ref _inParallelPhase) != 0;
+  }
 
   /// <summary>
   /// Gets whether the calling thread is actively executing a parallel pawn
   /// tick item and should use isolated RNG and deferred main-thread APIs.
   /// </summary>
-  public static bool IsWorkerThread => _workerDepth > 0;
+  public static bool IsWorkerThread {
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    get => _workerDepth > 0;
+  }
 
   /// <summary>Gets or sets this worker thread's RNG seed.</summary>
   public static int WorkerSeed {
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     get => _workerSeed;
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     set => _workerSeed = value;
   }
 
   /// <summary>Gets or sets this worker thread's RNG iteration count.</summary>
   public static int WorkerIterations {
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     get => _workerIterations;
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     set => _workerIterations = value;
+  }
+
+  /// <summary>
+  /// Atomically advances this worker thread's RNG iteration counter and
+  /// returns the iteration index to hash alongside <paramref name="seed"/>.
+  /// </summary>
+  /// <param name="seed">Receives this worker thread's active RNG seed.</param>
+  /// <returns>Previous iteration counter prior to increment.</returns>
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  public static int NextWorkerIteration(out int seed) {
+    seed = _workerSeed;
+    int iter = _workerIterations;
+    _workerIterations = iter + 1;
+    return iter;
   }
 
   /// <summary>
@@ -72,10 +97,13 @@ public static class ParallelTickContext {
     _workerTmpRange ??= new List<int>(64);
 
   /// <summary>Gets the thread-local RNG state packed into 64 bits.</summary>
-  public static ulong WorkerStateCompressed =>
-    (uint)_workerSeed | ((ulong)(uint)_workerIterations << 32);
+  public static ulong WorkerStateCompressed {
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    get => (uint)_workerSeed | ((ulong)(uint)_workerIterations << 32);
+  }
 
   /// <summary>Restores the thread-local RNG state from 64 bits.</summary>
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
   public static void SetWorkerStateCompressed(ulong state) {
     _workerSeed = (int)(state & 0xFFFFFFFFUL);
     _workerIterations = (int)((state >> 32) & 0xFFFFFFFFUL);

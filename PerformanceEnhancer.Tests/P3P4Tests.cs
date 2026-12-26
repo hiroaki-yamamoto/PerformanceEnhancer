@@ -162,8 +162,35 @@ public sealed class P3P4Tests {
     Assert.Equal(savedA, ParallelTickContext.WorkerStateCompressed);
     Assert.NotEqual(seedA, otherSeed);
     Assert.Equal(0, otherIter);
+
+    int iterBefore = ParallelTickContext.NextWorkerIteration(out int curSeed);
+    Assert.Equal(7, iterBefore);
+    Assert.Equal(seedA, curSeed);
+    Assert.Equal(8, ParallelTickContext.WorkerIterations);
+
     ParallelTickContext.ExitWorker();
     Assert.False(ParallelTickContext.IsWorkerThread);
+  }
+
+  [Fact]
+  public void ParallelPawnDispatcherHandlesCoreCountChangesAcrossBatches() {
+    ParallelTickContext.ResetStats();
+    var queue = new DeferredCommitQueue();
+    int[] items = Enumerable.Range(1, 16).ToArray();
+    int count = 0;
+
+    Assert.True(ParallelPawnDispatcher.Dispatch(
+      items, 1, 2, static x => x,
+      _ => Interlocked.Increment(ref count), queue));
+    Assert.True(ParallelPawnDispatcher.Dispatch(
+      items, 2, 4, static x => x,
+      _ => Interlocked.Increment(ref count), queue));
+    Assert.True(ParallelPawnDispatcher.Dispatch(
+      items, 3, 2, static x => x,
+      _ => Interlocked.Increment(ref count), queue));
+
+    Assert.Equal(48, count);
+    Assert.Equal(3, ParallelTickContext.TotalBatches);
   }
 
   [Fact]
@@ -174,7 +201,7 @@ public sealed class P3P4Tests {
     object a = new();
     Lock first = stripes.GetLock(a);
     Lock second = stripes.GetLock(a);
-    Assert.True(ReferenceEquals(first, second));
+    Assert.True(EqualityComparer<Lock>.Default.Equals(first, second));
   }
 
   [Fact]

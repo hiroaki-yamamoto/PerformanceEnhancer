@@ -101,7 +101,7 @@ public sealed class WorkSearchReorderModule : PatchModuleBase {
       ModuleDiagnostics.RecordHit(ModuleId);
       return false;
     }
-    if (dest.HasThing && dest.Thing.MapHeld != map) {
+    if (dest.HasThing && (dest.Thing == null || dest.Thing.MapHeld != map)) {
       __result = false;
       ModuleDiagnostics.RecordHit(ModuleId);
       return false;

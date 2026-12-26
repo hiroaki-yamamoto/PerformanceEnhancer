@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 
 namespace PerformanceEnhancer.Core.Diagnostics;
 
@@ -40,12 +41,11 @@ public static class ModuleDiagnostics {
   /// enabled.
   /// </summary>
   /// <param name="moduleId">Module identifier.</param>
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
   public static void RecordHit(string moduleId) {
-    if (Volatile.Read(ref _enabled) == 0) {
-      return;
+    if (Volatile.Read(ref _enabled) != 0) {
+      RecordHitSlow(moduleId);
     }
-    CounterPair pair = _counters.GetOrAdd(moduleId, static _ => new());
-    Interlocked.Increment(ref pair.Hits);
   }
 
   /// <summary>
@@ -53,10 +53,21 @@ public static class ModuleDiagnostics {
   /// enabled.
   /// </summary>
   /// <param name="moduleId">Module identifier.</param>
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
   public static void RecordMiss(string moduleId) {
-    if (Volatile.Read(ref _enabled) == 0) {
-      return;
+    if (Volatile.Read(ref _enabled) != 0) {
+      RecordMissSlow(moduleId);
     }
+  }
+
+  [MethodImpl(MethodImplOptions.NoInlining)]
+  private static void RecordHitSlow(string moduleId) {
+    CounterPair pair = _counters.GetOrAdd(moduleId, static _ => new());
+    Interlocked.Increment(ref pair.Hits);
+  }
+
+  [MethodImpl(MethodImplOptions.NoInlining)]
+  private static void RecordMissSlow(string moduleId) {
     CounterPair pair = _counters.GetOrAdd(moduleId, static _ => new());
     Interlocked.Increment(ref pair.Misses);
   }

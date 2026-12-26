@@ -123,7 +123,7 @@ public sealed class ParallelPawnTickModule : PatchModuleBase {
           }
         });
       } finally {
-        ParallelHazardGuards.ClearWorkerHealthBuffers();
+        ParallelHazardGuards.ClearWorkerBuffers();
       }
     };
 
@@ -213,6 +213,7 @@ public sealed class ParallelPawnTickModule : PatchModuleBase {
   public override void OnWorldOrMapReset() {
     CommitQueue.Clear();
     ParallelTickContext.ResetStats();
+    ParallelHazardGuards.OnWorldOrMapReset();
   }
 
   /// <summary>

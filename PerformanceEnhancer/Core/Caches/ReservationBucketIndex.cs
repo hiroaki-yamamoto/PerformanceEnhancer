@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using PerformanceEnhancer.Core.Pools;
 
@@ -32,6 +33,7 @@ public sealed class ReservationBucketIndex<TEntry> where TEntry : class {
   /// </summary>
   /// <param name="key">Normalized target key.</param>
   /// <returns>Immutable array snapshot safe to enumerate lock-free.</returns>
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
   public TEntry[] GetSnapshot(TargetKey key) {
     ConcurrentDictionary<TargetKey, TEntry[]> buckets =
       Volatile.Read(ref _buckets);
@@ -197,9 +199,12 @@ public sealed class ReservationBucketIndex<TEntry> where TEntry : class {
     lock (_writeLock) {
       int count = entries.Count;
       if (count == 0) {
-        Volatile.Write(
-          ref _buckets, new ConcurrentDictionary<TargetKey, TEntry[]>(1, 16));
-        Volatile.Write(ref _count, 0);
+        if (_count != 0 || !_buckets.IsEmpty) {
+          Volatile.Write(
+            ref _buckets,
+            new ConcurrentDictionary<TargetKey, TEntry[]>(1, 16));
+          Volatile.Write(ref _count, 0);
+        }
         return 0;
       }
 
@@ -254,6 +259,9 @@ public sealed class ReservationBucketIndex<TEntry> where TEntry : class {
   /// </summary>
   public void Clear() {
     lock (_writeLock) {
+      if (_count == 0 && _buckets.IsEmpty) {
+        return;
+      }
       Volatile.Write(
         ref _buckets, new ConcurrentDictionary<TargetKey, TEntry[]>(1, 16));
       Volatile.Write(ref _count, 0);
