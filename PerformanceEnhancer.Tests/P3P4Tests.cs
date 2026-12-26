@@ -240,4 +240,94 @@ public sealed class P3P4Tests {
       }
     }
   }
+
+  [Fact]
+  public void ParallelPawnDispatcherEngagesMultipleWorkersAndStealsWork() {
+    if (Environment.ProcessorCount < 2) {
+      return;
+    }
+
+    ParallelTickContext.ResetStats();
+    var queue = new DeferredCommitQueue();
+    int[] items = Enumerable.Range(0, 32).ToArray();
+    int fastCompletedBeforeStraggler = 0;
+    using var stragglerStarted = new ManualResetEventSlim(false);
+    using var releaseStraggler = new ManualResetEventSlim(false);
+
+    bool usedParallel = ParallelPawnDispatcher.Dispatch(
+      items,
+      tick: 500,
+      maxDegreeOfParallelism: Math.Min(4, Environment.ProcessorCount),
+      idSelector: static x => x,
+      action: x => {
+        if (x == 0) {
+          stragglerStarted.Set();
+          releaseStraggler.Wait(TimeSpan.FromSeconds(5));
+          return;
+        }
+        int done = Interlocked.Increment(ref fastCompletedBeforeStraggler);
+        if (done == items.Length - 1) {
+          releaseStraggler.Set();
+        }
+      },
+      commitQueue: queue);
+
+    Assert.True(usedParallel);
+    Assert.True(stragglerStarted.IsSet);
+    Assert.Equal(items.Length - 1, fastCompletedBeforeStraggler);
+    Assert.True(ParallelTickContext.LastWorkerCount >= 2);
+  }
+
+  [Fact]
+  public void ParallelPawnDispatcherHandlesRapidRepeatedBatches() {
+    ParallelTickContext.ResetStats();
+    var queue = new DeferredCommitQueue();
+    int[] items = Enumerable.Range(1, 24).ToArray();
+    int cores = Math.Min(4, Math.Max(2, Environment.ProcessorCount));
+    int totalProcessed = 0;
+    int totalDeferred = 0;
+
+    for (int tick = 1; tick <= 50; tick++) {
+      bool usedParallel = ParallelPawnDispatcher.Dispatch(
+        items,
+        tick: tick,
+        maxDegreeOfParallelism: cores,
+        idSelector: static x => x,
+        action: _ => {
+          Interlocked.Increment(ref totalProcessed);
+          queue.Enqueue(() => totalDeferred++);
+        },
+        commitQueue: queue);
+      Assert.True(usedParallel);
+    }
+
+    Assert.Equal(50 * 24, totalProcessed);
+    Assert.Equal(50 * 24, totalDeferred);
+    Assert.Equal(50, ParallelTickContext.TotalBatches);
+    Assert.Equal(0, ParallelTickContext.TotalErrors);
+  }
+
+  [Fact]
+  public void ListSnapshotCacheReusesSnapshotsAndIsolatesMutations() {
+    var cache = new ListSnapshotCache<int>();
+    var empty = new List<int>();
+    List<int> emptySnap1 = cache.GetOrCreate(empty);
+    List<int> emptySnap2 = cache.GetOrCreate(empty);
+    Assert.Empty(emptySnap1);
+    Assert.Same(emptySnap1, emptySnap2);
+
+    var live = new List<int> { 10, 20, 30 };
+    List<int> snap1 = cache.GetOrCreate(live);
+    List<int> snap2 = cache.GetOrCreate(live);
+    Assert.Same(snap1, snap2);
+    Assert.NotSame(live, snap1);
+    Assert.Equal(new[] { 10, 20, 30 }, snap1);
+
+    cache.Invalidate();
+    live.Add(40);
+    List<int> snap3 = cache.GetOrCreate(live);
+    Assert.NotSame(snap1, snap3);
+    Assert.Equal(new[] { 10, 20, 30 }, snap1);
+    Assert.Equal(new[] { 10, 20, 30, 40 }, snap3);
+  }
 }

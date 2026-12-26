@@ -14,21 +14,64 @@ namespace PerformanceEnhancer.Modules.Tps;
 /// on a single branch with zero locking or queuing overhead.
 /// </summary>
 internal static partial class ParallelHazardGuards {
-  // Strict two-level lock hierarchy to eliminate AB-BA deadlocks:
-  //   1. SimulationLock (reentrant; unifies JobStartLock, PathFinderLock,
-  //      ThoughtStripes, MapMutationLock, WealthLock, ThingOwnerLock,
-  //      PathPoolLock, RenderTreeLock, and MvcfManagedVerbLock because
-  //      RimWorld's call graph contains mutual cycles across them, e.g.
-  //      ReservationManager.Reserve -> EndCurrentJob -> TryFindAndStartJob,
-  //      GenSpawn.Spawn -> TryRecoverFromUnwalkablePosition ->
-  //      PathFinder.PushRequest, Room.Notify_RoomShapeChanged ->
-  //      MemoryThoughtHandler.RemoveMemory, WealthWatcher.ForceRecount ->
-  //      MapPawns/ThingOwnerUtility, PawnPathPool.GetPath -> MapPawns, and
-  //      SituationalThoughtHandler -> MemoryThoughtHandler across stripes).
-  //   2. Pure leaf locks (never call back into SimulationLock):
-  //      JobPoolLock, TickListLock, MapDrawerLock, BattleLogLock,
-  //      LoopGuardReportedLock.
+  // Strict three-level lock DAG to maximize multi-core read/tick concurrency
+  // while mathematically preventing AB-BA deadlocks:
+  //
+  //   Level 1: SimulationLock (reentrant; unifies cyclic simulation mutators
+  //      and scratch-list subsystems such as JobTracker, PathFinder,
+  //      Reachability, RegionTraverser, GenClosest, GenSpawn, Thing lifecycle,
+  //      WealthWatcher, ThoughtHandlers, DesignationManager, and scratch-list
+  //      MapPawns/Room accessors).
+  //
+  //   Level 2: Subsystem-independent and reader-writer locks:
+  //      - Per-instance PatherLocks (fast-path PatherTick without Level 1;
+  //        mutators acquire Level 1 -> Level 2; fast path only calls into
+  //        Level 3 ThingGridLock reads).
+  //      - ReservationLock (RW), CapacityCacheLock (RW), RoomStatsLock (RW),
+  //        MapPawnsSpawnedLock (RW), ListerMergeablesLock (RW),
+  //        ResourceCounterLock (RW): writers acquire Level 1 -> Level 2 write;
+  //        pure/fast-path readers acquire Level 2 read only (ReservationLock
+  //        readers may call Level 3 PhysicalReservationLock reads).
+  //      - Pure-leaf Level 2 locks: TaleManagerLock (RW), HiddenItemsLock
+  //        (RW), RealtimeMoteLock.
+  //
+  //   Level 3: Pure leaf locks (never acquire Level 1, Level 2, or another
+  //      Level 3 lock; writers that may trigger Level 1 callbacks acquire
+  //      Level 1 before Level 3 write):
+  //      - ThingGridLock (RW), ListerThingsLock (RW),
+  //        PhysicalReservationLock (RW), AttackReservationLock (RW),
+  //        JobPoolLock, TickListLock, MapDrawerLock, BattleLogLock,
+  //        LoopGuardReportedLock.
   private static readonly Lock SimulationLock = new();
+
+  // Level 2 subsystem RW / leaf locks
+  private static readonly ReaderWriterLockSlim ReservationLock =
+    new(LockRecursionPolicy.SupportsRecursion);
+  private static readonly ReaderWriterLockSlim CapacityCacheLock =
+    new(LockRecursionPolicy.SupportsRecursion);
+  private static readonly ReaderWriterLockSlim RoomStatsLock =
+    new(LockRecursionPolicy.SupportsRecursion);
+  private static readonly ReaderWriterLockSlim MapPawnsSpawnedLock =
+    new(LockRecursionPolicy.SupportsRecursion);
+  private static readonly ReaderWriterLockSlim ListerMergeablesLock =
+    new(LockRecursionPolicy.SupportsRecursion);
+  private static readonly ReaderWriterLockSlim ResourceCounterLock =
+    new(LockRecursionPolicy.SupportsRecursion);
+  private static readonly ReaderWriterLockSlim TaleManagerLock =
+    new(LockRecursionPolicy.SupportsRecursion);
+  private static readonly ReaderWriterLockSlim HiddenItemsLock =
+    new(LockRecursionPolicy.SupportsRecursion);
+  private static readonly Lock RealtimeMoteLock = new();
+
+  // Level 3 pure leaf RW / mutex locks
+  private static readonly ReaderWriterLockSlim ThingGridLock =
+    new(LockRecursionPolicy.SupportsRecursion);
+  private static readonly ReaderWriterLockSlim ListerThingsLock =
+    new(LockRecursionPolicy.SupportsRecursion);
+  private static readonly ReaderWriterLockSlim PhysicalReservationLock =
+    new(LockRecursionPolicy.SupportsRecursion);
+  private static readonly ReaderWriterLockSlim AttackReservationLock =
+    new(LockRecursionPolicy.SupportsRecursion);
   private static readonly Lock JobPoolLock = new();
   private static readonly Lock TickListLock = new();
   private static readonly Lock MapDrawerLock = new();
@@ -67,6 +110,7 @@ internal static partial class ParallelHazardGuards {
   public static void OnWorldOrMapReset() {
     PendingAbilitySymbols.Clear();
     PendingInteractionSymbols.Clear();
+    ClearConcurrentSnapshotCaches();
   }
 
   /// <summary>
@@ -155,6 +199,20 @@ internal static partial class ParallelHazardGuards {
       prefix: prefix, finalizer: finalizer);
   }
 
+  private static int PatchWrappedGuardByName(
+    Harmony harmony,
+    Type target,
+    string name,
+    Type[]? args,
+    string prefix,
+    string finalizer,
+    string? postfix = null) {
+    return HarmonyPatchHelper.PatchOptional(
+      harmony, target, name, args, typeof(ParallelHazardGuards),
+      prefix: prefix, postfix: postfix, finalizer: finalizer,
+      prefixPriority: Priority.First, finalizerPriority: Priority.Last);
+  }
+
   private static int PatchAllOverloads(
     Harmony harmony,
     Type target,
@@ -164,6 +222,32 @@ internal static partial class ParallelHazardGuards {
     return HarmonyPatchHelper.PatchAllOverloads(
       harmony, target, name, typeof(ParallelHazardGuards),
       prefix: prefix, finalizer: finalizer);
+  }
+
+  private static int PatchAllWrappedGuard(
+    Harmony harmony,
+    Type target,
+    string name,
+    string prefix,
+    string finalizer) {
+    return HarmonyPatchHelper.PatchAllOverloads(
+      harmony, target, name, typeof(ParallelHazardGuards),
+      prefix: prefix, finalizer: finalizer,
+      prefixPriority: Priority.First, finalizerPriority: Priority.Last);
+  }
+
+  private static int PatchMethodsWrappedGuard(
+    Harmony harmony,
+    Type target,
+    string prefix,
+    string finalizer,
+    params ReadOnlySpan<string> methodNames) {
+    int count = 0;
+    for (int i = 0; i < methodNames.Length; i++) {
+      count += PatchAllWrappedGuard(
+        harmony, target, methodNames[i], prefix, finalizer);
+    }
+    return count;
   }
 
   private static int PatchSimulationLock(
@@ -254,6 +338,68 @@ internal static partial class ParallelHazardGuards {
     return count;
   }
 
+  // ---- Shared lock-order acquisition primitives ----
+
+  private static void EnterLevel1AndWrite(
+    ReaderWriterLockSlim rw,
+    out bool acquired) {
+    if (!ParallelTickContext.IsWorkerThread) {
+      acquired = false;
+      return;
+    }
+    SimulationLock.Enter();
+    try {
+      rw.EnterWriteLock();
+    } catch {
+      SimulationLock.Exit();
+      throw;
+    }
+    acquired = true;
+  }
+
+  private static void ExitLevel1AndWrite(
+    ReaderWriterLockSlim rw,
+    bool acquired) {
+    if (!acquired) {
+      return;
+    }
+    try {
+      rw.ExitWriteLock();
+    } finally {
+      SimulationLock.Exit();
+    }
+  }
+
+  private static void EnterRead(ReaderWriterLockSlim rw, out bool acquired) {
+    if (!ParallelTickContext.IsWorkerThread) {
+      acquired = false;
+      return;
+    }
+    rw.EnterReadLock();
+    acquired = true;
+  }
+
+  private static void ExitRead(ReaderWriterLockSlim rw, bool acquired) {
+    if (acquired) {
+      rw.ExitReadLock();
+    }
+  }
+
+  private static void EnterWrite(ReaderWriterLockSlim rw, out bool acquired) {
+    if (!ParallelTickContext.IsWorkerThread) {
+      acquired = false;
+      return;
+    }
+    rw.EnterWriteLock();
+    acquired = true;
+  }
+
+  private static void ExitWrite(ReaderWriterLockSlim rw, bool acquired) {
+    if (acquired) {
+      rw.ExitWriteLock();
+    }
+  }
+
   // ---- Exception-safe lock/unlock handler pairs ----
 
   private static void EnterSimulationLock(out bool __state) {
@@ -328,6 +474,21 @@ internal static partial class ParallelHazardGuards {
   private static void ExitBattleLogLock(bool __state) {
     if (__state) {
       BattleLogLock.Exit();
+    }
+  }
+
+  private static void EnterRealtimeMoteLock(out bool __state) {
+    if (ParallelTickContext.IsWorkerThread) {
+      RealtimeMoteLock.Enter();
+      __state = true;
+      return;
+    }
+    __state = false;
+  }
+
+  private static void ExitRealtimeMoteLock(bool __state) {
+    if (__state) {
+      RealtimeMoteLock.Exit();
     }
   }
 }

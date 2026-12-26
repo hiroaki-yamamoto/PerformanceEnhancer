@@ -6,11 +6,11 @@ namespace PerformanceEnhancer.Core.Parallel;
 /// deferred action draining.
 /// </summary>
 public static class ParallelPawnDispatcher {
-  private static ParallelOptions? _cachedOptions;
+  private static readonly ParallelWorkerPool WorkerPool = new();
 
   /// <summary>
-  /// Minimum item count required before dispatching work onto the thread pool
-  /// so small colonies avoid scheduling overhead.
+  /// Minimum item count required before dispatching work onto the worker pool
+  /// so tiny colonies avoid barrier overhead.
   /// </summary>
   public const int MinItemsForParallel = 4;
 
@@ -65,44 +65,20 @@ public static class ParallelPawnDispatcher {
       return false;
     }
 
+    TypedBatch<T> batch = TypedBatch<T>.Shared;
+    batch.Configure(
+      items, count, batchId, tick, idSelector, action, commitQueue, onError);
     try {
-      ParallelOptions options = GetOrCreateOptions(maxDegreeOfParallelism);
-      System.Threading.Tasks.Parallel.For(0, count, options, i => {
-        T item = items[i];
-        int entityId = idSelector(item);
-        ParallelTickContext.EnterWorker(batchId, tick, entityId);
-        try {
-          action(item);
-        } catch (Exception ex) {
-          ParallelTickContext.RecordError();
-          if (onError != null) {
-            commitQueue.Enqueue(() => onError(ex));
-          }
-        } finally {
-          ParallelTickContext.ExitWorker();
-        }
-      });
+      int participants = Math.Min(count, maxDegreeOfParallelism);
+      WorkerPool.Execute(batch, participants);
     } finally {
+      batch.Clear();
       ParallelTickContext.ExitParallelPhase(count);
     }
 
     int drained = commitQueue.DrainAll(onError);
     ParallelTickContext.RecordDeferredDrained(drained);
     return true;
-  }
-
-  private static ParallelOptions GetOrCreateOptions(
-    int maxDegreeOfParallelism) {
-    ParallelOptions? cached = Volatile.Read(ref _cachedOptions);
-    if (cached != null &&
-        cached.MaxDegreeOfParallelism == maxDegreeOfParallelism) {
-      return cached;
-    }
-    var created = new ParallelOptions {
-      MaxDegreeOfParallelism = maxDegreeOfParallelism
-    };
-    Volatile.Write(ref _cachedOptions, created);
-    return created;
   }
 
   private static void RunSequential<T>(
@@ -118,6 +94,96 @@ public static class ParallelPawnDispatcher {
           onError(ex);
         } else {
           throw;
+        }
+      }
+    }
+  }
+
+  /// <summary>
+  /// Reusable zero-allocation work batch claiming items dynamically one at a
+  /// time via <see cref="Interlocked.Increment(ref int)"/> so slow items
+  /// never stall peer workers behind coarse range chunks.
+  /// </summary>
+  private sealed class TypedBatch<T> : ParallelWorkerPool.IWorkBatch {
+    // Only one parallel batch executes at a time (guarded by
+    // ParallelTickContext.TryEnterParallelPhase), so a single reusable
+    // instance per T eliminates per-tick heap allocations completely.
+    public static readonly TypedBatch<T> Shared = new();
+
+    private IReadOnlyList<T>? _items;
+    private int _count;
+    private long _batchId;
+    private int _tick;
+    private Func<T, int>? _idSelector;
+    private Action<T>? _action;
+    private DeferredCommitQueue? _commitQueue;
+    private Action<Exception>? _onError;
+    private int _nextIndex;
+
+    public void Configure(
+      IReadOnlyList<T> items,
+      int count,
+      long batchId,
+      int tick,
+      Func<T, int> idSelector,
+      Action<T> action,
+      DeferredCommitQueue commitQueue,
+      Action<Exception>? onError) {
+      _items = items;
+      _count = count;
+      _batchId = batchId;
+      _tick = tick;
+      _idSelector = idSelector;
+      _action = action;
+      _commitQueue = commitQueue;
+      _onError = onError;
+      Volatile.Write(ref _nextIndex, -1);
+    }
+
+    public void Clear() {
+      _items = null;
+      _count = 0;
+      _idSelector = null;
+      _action = null;
+      _commitQueue = null;
+      _onError = null;
+    }
+
+    public void RunWorkerLoop() {
+      IReadOnlyList<T>? items = _items;
+      Func<T, int>? idSelector = _idSelector;
+      Action<T>? action = _action;
+      DeferredCommitQueue? commitQueue = _commitQueue;
+      if (items == null ||
+          idSelector == null ||
+          action == null ||
+          commitQueue == null) {
+        return;
+      }
+
+      int count = _count;
+      long batchId = _batchId;
+      int tick = _tick;
+      Action<Exception>? onError = _onError;
+
+      while (true) {
+        int index = Interlocked.Increment(ref _nextIndex);
+        if (index >= count) {
+          break;
+        }
+
+        T item = items[index];
+        int entityId = idSelector(item);
+        ParallelTickContext.EnterWorker(batchId, tick, entityId);
+        try {
+          action(item);
+        } catch (Exception ex) {
+          ParallelTickContext.RecordError();
+          if (onError != null) {
+            commitQueue.Enqueue(() => onError(ex));
+          }
+        } finally {
+          ParallelTickContext.ExitWorker();
         }
       }
     }

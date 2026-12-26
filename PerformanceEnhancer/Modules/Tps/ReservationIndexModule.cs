@@ -1,4 +1,3 @@
-using System.Collections.ObjectModel;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using HarmonyLib;
@@ -123,8 +122,8 @@ public sealed class ReservationIndexModule : PatchModuleBase {
     MethodInfo reserveMethod =
       HarmonyPatchHelper.RequireMethod(
         target, nameof(ReservationManager.Reserve));
-    if (!HasForeignPatches(canReserveMethod) &&
-        !HasForeignPatches(reserveMethod)) {
+    if (!HarmonyPatchHelper.HasForeignPatches(canReserveMethod) &&
+        !HarmonyPatchHelper.HasForeignPatches(reserveMethod)) {
       count += HarmonyPatchHelper.PatchRequired(
         harmony, target, nameof(ReservationManager.CanReserve),
         canReserveArgs, patch, prefix: nameof(PrefixCanReserveFastExit));
@@ -169,33 +168,6 @@ public sealed class ReservationIndexModule : PatchModuleBase {
     bool Tracked,
     int Version,
     int Count);
-
-  private static bool HasForeignPatches(MethodBase method) {
-    Patches? info = Harmony.GetPatchInfo(method);
-    if (info == null) {
-      return false;
-    }
-    string self = Bootstrap.PatchBootstrap.HarmonyId;
-    return HasForeignOwner(info.Prefixes, self) ||
-      HasForeignOwner(info.Postfixes, self) ||
-      HasForeignOwner(info.Transpilers, self) ||
-      HasForeignOwner(info.Finalizers, self);
-  }
-
-  private static bool HasForeignOwner(
-    ReadOnlyCollection<Patch>? patches,
-    string selfOwner) {
-    if (patches == null) {
-      return false;
-    }
-    for (int i = 0; i < patches.Count; i++) {
-      if (!string.Equals(
-          patches[i].owner, selfOwner, StringComparison.Ordinal)) {
-        return true;
-      }
-    }
-    return false;
-  }
 
   private static void CaptureBeforeReserve(
     ReservationManager __instance,

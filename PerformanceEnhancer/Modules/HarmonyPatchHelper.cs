@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.Reflection;
 using HarmonyLib;
 
@@ -176,6 +177,42 @@ internal static class HarmonyPatchHelper {
       count++;
     }
     return count;
+  }
+
+  /// <summary>
+  /// Returns <c>true</c> if any Harmony patch owned by another mod is
+  /// currently attached to <paramref name="method"/>.
+  /// </summary>
+  /// <param name="method">Target method to inspect.</param>
+  /// <returns>
+  /// <c>true</c> when a foreign Harmony owner patches
+  /// <paramref name="method"/>; otherwise <c>false</c>.
+  /// </returns>
+  public static bool HasForeignPatches(MethodBase method) {
+    Patches? info = Harmony.GetPatchInfo(method);
+    if (info == null) {
+      return false;
+    }
+    string self = Bootstrap.PatchBootstrap.HarmonyId;
+    return HasForeignOwner(info.Prefixes, self) ||
+      HasForeignOwner(info.Postfixes, self) ||
+      HasForeignOwner(info.Transpilers, self) ||
+      HasForeignOwner(info.Finalizers, self);
+  }
+
+  private static bool HasForeignOwner(
+    ReadOnlyCollection<Patch>? patches,
+    string selfOwner) {
+    if (patches == null) {
+      return false;
+    }
+    for (int i = 0; i < patches.Count; i++) {
+      if (!string.Equals(
+          patches[i].owner, selfOwner, StringComparison.Ordinal)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private static MethodInfo? ResolveMethod(
