@@ -674,6 +674,7 @@ internal static partial class ParallelHazardGuards {
       }
       if (spawnedFastPath &&
           m.Name == "get_AllPawnsSpawned" &&
+          m.ReturnType == typeof(IReadOnlyList<Pawn>) &&
           !HarmonyPatchHelper.HasForeignPatches(m)) {
         harmony.Patch(m, prefix: allSpawnedPrefix);
         count++;
@@ -681,6 +682,7 @@ internal static partial class ParallelHazardGuards {
       }
       if (spawnedFastPath &&
           m.Name == "get_AllPawnsSpawnedCount" &&
+          m.ReturnType == typeof(int) &&
           !HarmonyPatchHelper.HasForeignPatches(m)) {
         harmony.Patch(m, prefix: allSpawnedCountPrefix);
         count++;

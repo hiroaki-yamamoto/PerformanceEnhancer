@@ -760,7 +760,7 @@ internal static partial class ParallelHazardGuards {
 
   private static bool PrefixMapPawnsAllPawnsSpawned(
     MapPawns __instance,
-    ref List<Pawn> __result) {
+    ref IReadOnlyList<Pawn> __result) {
     if (!ParallelTickContext.IsWorkerThread || __instance == null) {
       return true;
     }
