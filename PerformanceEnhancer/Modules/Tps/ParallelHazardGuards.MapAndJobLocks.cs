@@ -278,6 +278,36 @@ internal static partial class ParallelHazardGuards {
     // that throw NullReferenceException every tick thereafter).
     count += PatchTaleManagerSafety(harmony);
 
+    // 14. EntityCodex, HiddenItemsManager, and CompSightstealer
+    // (unsynchronized discovery sets/dicts and static lastNotified).
+    count += PatchAnomalyDiscoverySafety(harmony);
+
+    return count;
+  }
+
+  private static int PatchAnomalyDiscoverySafety(Harmony harmony) {
+    int count = 0;
+
+    Type codex = typeof(EntityCodex);
+    count += PatchAllWrappedSimulationLock(
+      harmony, codex, nameof(EntityCodex.SetDiscovered));
+    count += PatchAllWrappedSimulationLock(
+      harmony, codex, nameof(EntityCodex.Discovered));
+    count += PatchAllWrappedSimulationLock(
+      harmony, codex, nameof(EntityCodex.Hidden));
+
+    Type hidden = typeof(HiddenItemsManager);
+    count += PatchAllWrappedSimulationLock(
+      harmony, hidden, nameof(HiddenItemsManager.SetDiscovered));
+    count += PatchAllWrappedSimulationLock(
+      harmony, hidden, nameof(HiddenItemsManager.Hidden));
+    count += PatchAllWrappedSimulationLock(
+      harmony, hidden, nameof(HiddenItemsManager.ClearHiddenDefs));
+
+    // Protects static CompSightstealer.lastNotified across concurrent reveals.
+    count += PatchAllWrappedSimulationLock(
+      harmony, typeof(CompSightstealer), "Notify_BecameVisible");
+
     return count;
   }
 
@@ -433,7 +463,8 @@ internal static partial class ParallelHazardGuards {
       new[] { typeof(IntVec3), typeof(ThingDef) },
       nameof(EnterSimulationLock), nameof(ExitSimulationLock));
 
-    // ListerThings mutations
+    // ListerThings mutations and snapshot reads (ThingsInGroup/ThingsOfDef
+    // both route through ThingsMatching and return live internal lists).
     Type lt = typeof(ListerThings);
     count += PatchGuardByName(
       harmony, lt, nameof(ListerThings.Add), new[] { typeof(Thing) },
@@ -444,6 +475,41 @@ internal static partial class ParallelHazardGuards {
     count += PatchGuardByName(
       harmony, lt, nameof(ListerThings.Clear), Type.EmptyTypes,
       nameof(EnterSimulationLock), nameof(ExitSimulationLock));
+    count += HarmonyPatchHelper.PatchOptional(
+      harmony, lt, nameof(ListerThings.ThingsMatching),
+      new[] { typeof(ThingRequest) }, patch,
+      prefix: nameof(EnterSimulationLock),
+      postfix: nameof(SnapshotCellThingListPostfix),
+      finalizer: nameof(ExitSimulationLock));
+
+    // Region caches (instance cachedDangers / cachedBaseDesiredPlantsCount
+    // and static cachedSafeTemperatureRanges dictionaries).
+    Type regionType = typeof(Region);
+    count += PatchAllWrappedSimulationLock(
+      harmony, regionType, nameof(Region.DangerFor));
+    count += PatchAllWrappedSimulationLock(
+      harmony, regionType, nameof(Region.GetBaseDesiredPlantsCount));
+    count += PatchAllWrappedSimulationLock(
+      harmony, regionType, nameof(Region.ClearStaticData));
+
+    // Pawn_PathFollower state transitions and request consumption (prevents
+    // concurrent StopDead/StartPath/Dispose clearing curPathRequest or path
+    // mid-PatherTick on another worker thread).
+    Type patherType = typeof(Pawn_PathFollower);
+    count += PatchAllWrappedSimulationLock(
+      harmony, patherType, nameof(Pawn_PathFollower.PatherTick));
+    count += PatchAllWrappedSimulationLock(
+      harmony, patherType, nameof(Pawn_PathFollower.StartPath));
+    count += PatchAllWrappedSimulationLock(
+      harmony, patherType, nameof(Pawn_PathFollower.StopDead));
+    count += PatchAllWrappedSimulationLock(
+      harmony, patherType, nameof(Pawn_PathFollower.ResetToCurrentPosition));
+    count += PatchAllWrappedSimulationLock(
+      harmony, patherType, "SetNewPathRequest");
+    count += PatchAllWrappedSimulationLock(
+      harmony, patherType, "DisposeAndClearCurPathRequest");
+    count += PatchAllWrappedSimulationLock(
+      harmony, patherType, "DisposeAndClearCurPath");
 
     // PathFinder & PawnPathPool (GetPath reads MapPawns)
     count += PatchAllWrappedSimulationLock(

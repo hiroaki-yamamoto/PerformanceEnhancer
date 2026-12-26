@@ -308,6 +308,13 @@ internal static partial class ParallelHazardGuards {
       harmony, typeof(Selector), nameof(Selector.Deselect),
       new[] { typeof(object) }, patch,
       prefix: nameof(PrefixSelectorDeselect));
+    count += HarmonyPatchHelper.PatchOptional(
+      harmony,
+      typeof(LongEventHandler),
+      nameof(LongEventHandler.ExecuteWhenFinished),
+      new[] { typeof(Action) },
+      patch,
+      prefix: nameof(PrefixLongEventExecuteWhenFinished));
 
     return count;
   }
@@ -476,6 +483,16 @@ internal static partial class ParallelHazardGuards {
     }
     ParallelPawnTickModule.CommitQueue.Enqueue(() =>
       __instance.Deselect(obj));
+    return false;
+  }
+
+  private static bool PrefixLongEventExecuteWhenFinished(Action action) {
+    if (!ParallelTickContext.IsWorkerThread) {
+      return true;
+    }
+    if (action != null) {
+      ParallelPawnTickModule.CommitQueue.Enqueue(action);
+    }
     return false;
   }
 

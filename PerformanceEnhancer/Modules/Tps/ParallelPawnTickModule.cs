@@ -82,7 +82,15 @@ public sealed class ParallelPawnTickModule : PatchModuleBase {
     "TaleManager",
     "SimplePool",
     "Pawn_RelationsTracker",
-    "PickUpAndHaul"
+    "PickUpAndHaul",
+    "AnomalyUtility",
+    "EntityCodex",
+    "HiddenItemsManager",
+    "ListerThings",
+    "Region",
+    "CompSightstealer",
+    "Pawn_PathFollower",
+    "LongEventHandler"
   };
 
   /// <summary>

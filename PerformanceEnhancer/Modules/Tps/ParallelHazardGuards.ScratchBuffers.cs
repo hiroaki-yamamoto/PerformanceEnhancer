@@ -56,6 +56,7 @@ internal static partial class ParallelHazardGuards {
   private static List<Hediff>? _vanillaTendTmpHediffs;
   private static List<Hediff>? _vanillaTendTmpHediffsToTend;
   private static List<Pair<Hediff, float>>? _vanillaTendTmpHediffsWithPriority;
+  private static List<EntityCodexEntryDef>? _vanillaAnomalyTmpCodexEntries;
 
   private static FieldInfo? _preceptTmpThoughtsField;
   private static AccessTools.FieldRef<Precept, List<Thought_Situational>>?
@@ -130,11 +131,13 @@ internal static partial class ParallelHazardGuards {
   private static List<Pair<Hediff, float>>? _workerTendTmpHediffsWithPriority;
   [ThreadStatic]
   private static List<Thought_Situational>? _workerPreceptTmpThoughts;
+  [ThreadStatic]
+  private static List<EntityCodexEntryDef>? _workerAnomalyTmpCodexEntries;
 
   private static int PatchAllScratchBuffers(Harmony harmony) {
     // Bind every static scratch field up front, then publish a single
     // immutable FrozenDictionary before applying any transpiler.
-    var builder = new Dictionary<FieldInfo, MethodInfo>(36);
+    var builder = new Dictionary<FieldInfo, MethodInfo>(37);
 
     Type healthTracker = typeof(Pawn_HealthTracker);
     BindRequiredScratch<List<Hediff>>(
@@ -263,6 +266,12 @@ internal static partial class ParallelHazardGuards {
       ref _vanillaTendTmpHediffsWithPriority,
       nameof(GetTendTmpHediffsWithPriority), builder);
 
+    Type anomalyUtil = typeof(AnomalyUtility);
+    TryBindScratch<List<EntityCodexEntryDef>>(
+      anomalyUtil, "tmpCodexEntries",
+      ref _vanillaAnomalyTmpCodexEntries,
+      nameof(GetAnomalyTmpCodexEntries), builder);
+
     Volatile.Write(ref _scratchFieldMap, builder.ToFrozenDictionary());
 
     Type patch = typeof(ParallelHazardGuards);
@@ -325,6 +334,8 @@ internal static partial class ParallelHazardGuards {
       nameof(TendUtility.GetOptimalHediffsToTendWithSingleTreatment));
     count += PatchAllScratchOverloads(
       harmony, tend, nameof(TendUtility.DoTend));
+    count += PatchAllScratchOverloads(
+      harmony, anomalyUtil, nameof(AnomalyUtility.GetCodexEntriesFor));
 
     // Instance scratch field on Precept
     count += PatchPreceptTmpThoughtsSafety(harmony);
@@ -361,6 +372,7 @@ internal static partial class ParallelHazardGuards {
     ClearList(_workerTendTmpHediffsToTend);
     ClearList(_workerTendTmpHediffsWithPriority);
     ClearList(_workerPreceptTmpThoughts);
+    ClearList(_workerAnomalyTmpCodexEntries);
   }
 
   private static void ClearList<T>(List<T>? list) {
@@ -689,6 +701,11 @@ internal static partial class ParallelHazardGuards {
       ? (_workerTendTmpHediffsWithPriority ??=
         new List<Pair<Hediff, float>>())
       : _vanillaTendTmpHediffsWithPriority!;
+
+  private static List<EntityCodexEntryDef> GetAnomalyTmpCodexEntries() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerAnomalyTmpCodexEntries ??= new List<EntityCodexEntryDef>())
+      : _vanillaAnomalyTmpCodexEntries!;
 
   // ---- SimplePool<T> thread safety (non-thread-safe Queue<T>) ----
 
