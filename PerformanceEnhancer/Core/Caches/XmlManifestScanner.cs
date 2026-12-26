@@ -17,21 +17,20 @@ public static class XmlManifestScanner {
     string scopeLabel,
     string rootFolder,
     List<string> output) {
-    if (output == null) {
-      throw new ArgumentNullException(nameof(output));
-    }
+    ArgumentNullException.ThrowIfNull(output);
     if (string.IsNullOrEmpty(rootFolder) || !Directory.Exists(rootFolder)) {
       return;
     }
 
-    string[] files = Directory.GetFiles(
-      rootFolder, "*.xml", SearchOption.AllDirectories);
-    Array.Sort(files, StringComparer.OrdinalIgnoreCase);
+    var dirInfo = new DirectoryInfo(rootFolder);
+    var files = new List<FileInfo>(
+      dirInfo.EnumerateFiles("*.xml", SearchOption.AllDirectories));
+    files.Sort(static (a, b) =>
+      StringComparer.OrdinalIgnoreCase.Compare(a.FullName, b.FullName));
 
-    for (int i = 0; i < files.Length; i++) {
-      string full = files[i];
-      var info = new FileInfo(full);
-      string rel = Path.GetRelativePath(rootFolder, full)
+    for (int i = 0; i < files.Count; i++) {
+      FileInfo info = files[i];
+      string rel = Path.GetRelativePath(rootFolder, info.FullName)
         .Replace('\\', '/');
       output.Add(
         $"{scopeLabel}:{rel}:{info.Length}:{info.LastWriteTimeUtc.Ticks}");

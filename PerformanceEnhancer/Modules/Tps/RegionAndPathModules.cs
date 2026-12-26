@@ -119,6 +119,8 @@ public sealed class RegionUpdateSkipModule : PatchModuleBase {
         StampBox box = Stamps.GetOrCreateValue(thing);
         Volatile.Write(
           ref box.Current, new RegionEntry(map, pos, scratch[0]));
+      } else if (Stamps.TryGetValue(thing, out StampBox? existingBox)) {
+        Volatile.Write(ref existingBox.Current, null);
       }
       ModuleDiagnostics.RecordMiss(ModuleId);
       return false;
@@ -138,6 +140,9 @@ public sealed class PathFinderPoolingModule : PatchModuleBase {
 
   [ThreadStatic]
   private static PathRequest[]? _singleRequestBuffer;
+
+  [ThreadStatic]
+  private static int _callDepth;
 
   private static volatile bool _active;
 
@@ -170,6 +175,8 @@ public sealed class PathFinderPoolingModule : PatchModuleBase {
 
     harmony.Patch(
       findPathNow,
+      prefix: new HarmonyMethod(
+        typeof(PathFinderPoolingModule), nameof(PrefixFindPathNow)),
       transpiler: new HarmonyMethod(
         typeof(PathFinderPoolingModule), nameof(TranspileFindPathNow)),
       finalizer: new HarmonyMethod(
@@ -181,13 +188,19 @@ public sealed class PathFinderPoolingModule : PatchModuleBase {
 
   /// <inheritdoc />
   public override void OnWorldOrMapReset() {
-    if (_singleRequestBuffer != null) {
+    if (_singleRequestBuffer != null && _callDepth == 0) {
       _singleRequestBuffer[0] = null!;
     }
   }
 
+  private static void PrefixFindPathNow() {
+    _callDepth++;
+  }
+
   private static PathRequest[] RentSingleRequest(int length) {
-    if (!_active || length != 1) {
+    // Only reuse the thread-local buffer on non-reentrant calls so nested
+    // FindPathNow invocations never clobber an outer caller's slot.
+    if (!_active || length != 1 || _callDepth != 1) {
       return new PathRequest[length];
     }
     PathRequest[] buf = _singleRequestBuffer ??= new PathRequest[1];
@@ -197,15 +210,20 @@ public sealed class PathFinderPoolingModule : PatchModuleBase {
   }
 
   private static void ClearPooledRequest() {
-    PathRequest[]? buf = _singleRequestBuffer;
-    if (buf != null) {
-      buf[0] = null!;
+    if (_callDepth == 1) {
+      PathRequest[]? buf = _singleRequestBuffer;
+      if (buf != null) {
+        buf[0] = null!;
+      }
+    }
+    if (_callDepth > 0) {
+      _callDepth--;
     }
   }
 
   private static IEnumerable<CodeInstruction> TranspileFindPathNow(
     IEnumerable<CodeInstruction> instructions) {
-    MethodInfo rentMethod = AccessTools.Method(
+    MethodInfo rentMethod = HarmonyPatchHelper.RequireMethod(
       typeof(PathFinderPoolingModule), nameof(RentSingleRequest));
     foreach (CodeInstruction instr in instructions) {
       if (instr.opcode == OpCodes.Newarr &&

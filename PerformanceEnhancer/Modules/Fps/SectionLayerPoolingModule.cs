@@ -61,7 +61,7 @@ public sealed class SectionLayerPoolingModule : PatchModuleBase {
 
   private static IEnumerable<CodeInstruction> TranspileBoolArrays(
     IEnumerable<CodeInstruction> instructions) {
-    MethodInfo rentMethod = AccessTools.Method(
+    MethodInfo rentMethod = HarmonyPatchHelper.RequireMethod(
       typeof(SectionLayerPoolingModule), nameof(RentClearedBoolArray));
     foreach (CodeInstruction instr in instructions) {
       if (instr.opcode == OpCodes.Newarr &&

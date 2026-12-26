@@ -25,7 +25,7 @@ public static class ModuleDiagnostics {
 
   private static int _enabled;
   private static readonly ConcurrentDictionary<string, CounterPair> _counters =
-    new();
+    new(StringComparer.Ordinal);
 
   /// <summary>
   /// Gets or sets whether hit/miss recording is active.
@@ -66,7 +66,7 @@ public static class ModuleDiagnostics {
   /// </summary>
   /// <returns>Array of snapshots covering every active counter.</returns>
   public static ModuleSnapshot[] Snapshot() {
-    var result = new List<ModuleSnapshot>(_counters.Count);
+    var result = new List<ModuleSnapshot>(32);
     foreach (KeyValuePair<string, CounterPair> kvp in _counters) {
       result.Add(new ModuleSnapshot(
         kvp.Key,

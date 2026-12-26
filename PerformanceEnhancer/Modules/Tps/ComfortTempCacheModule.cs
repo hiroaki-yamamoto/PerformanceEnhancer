@@ -4,7 +4,6 @@ using PerformanceEnhancer.Core.Compat;
 using PerformanceEnhancer.Core.Diagnostics;
 using PerformanceEnhancer.Core.Settings;
 using PerformanceEnhancer.Settings;
-using RimWorld;
 using Verse;
 
 namespace PerformanceEnhancer.Modules.Tps;
@@ -28,7 +27,6 @@ public sealed class ComfortTempCacheModule : PatchModuleBase {
   private static readonly ShardedVersionedCache<int, FloatRange> Cache =
     new(shardCount: 16, totalCapacity: 2048);
 
-  private static int _version = 1;
   private static volatile bool _active;
 
   /// <summary>Initializes the OPT-TPS-08 module descriptor.</summary>
@@ -62,43 +60,7 @@ public sealed class ComfortTempCacheModule : PatchModuleBase {
       prefix: nameof(PrefixComfortableRange),
       postfix: nameof(PostfixComfortableRange));
 
-    count += HarmonyPatchHelper.PatchRequired(
-      harmony, typeof(Pawn_ApparelTracker),
-      nameof(Pawn_ApparelTracker.Notify_ApparelChanged),
-      Type.EmptyTypes, patch, postfix: nameof(Invalidate));
-    count += HarmonyPatchHelper.PatchRequired(
-      harmony, typeof(Pawn_EquipmentTracker),
-      nameof(Pawn_EquipmentTracker.Notify_EquipmentAdded),
-      new[] { typeof(ThingWithComps) }, patch, postfix: nameof(Invalidate));
-    count += HarmonyPatchHelper.PatchRequired(
-      harmony, typeof(Pawn_EquipmentTracker),
-      nameof(Pawn_EquipmentTracker.Notify_EquipmentRemoved),
-      new[] { typeof(ThingWithComps) }, patch, postfix: nameof(Invalidate));
-    count += HarmonyPatchHelper.PatchRequired(
-      harmony, typeof(Pawn_HealthTracker),
-      nameof(Pawn_HealthTracker.Notify_HediffChanged),
-      new[] { typeof(Hediff) }, patch, postfix: nameof(Invalidate));
-    count += HarmonyPatchHelper.PatchRequired(
-      harmony, typeof(Pawn_GeneTracker),
-      nameof(Pawn_GeneTracker.AddGene),
-      new[] { typeof(GeneDef), typeof(bool) }, patch,
-      postfix: nameof(Invalidate));
-    count += HarmonyPatchHelper.PatchRequired(
-      harmony, typeof(Pawn_GeneTracker),
-      nameof(Pawn_GeneTracker.RemoveGene),
-      new[] { typeof(Gene) }, patch, postfix: nameof(Invalidate));
-    count += HarmonyPatchHelper.PatchRequired(
-      harmony, typeof(Pawn_GeneTracker),
-      nameof(Pawn_GeneTracker.ClearXenogenes),
-      Type.EmptyTypes, patch, postfix: nameof(Invalidate));
-    count += HarmonyPatchHelper.PatchRequired(
-      harmony, typeof(TraitSet), nameof(TraitSet.GainTrait),
-      new[] { typeof(Trait), typeof(bool) }, patch,
-      postfix: nameof(Invalidate));
-    count += HarmonyPatchHelper.PatchRequired(
-      harmony, typeof(TraitSet), nameof(TraitSet.RemoveTrait),
-      new[] { typeof(Trait), typeof(bool) }, patch,
-      postfix: nameof(Invalidate));
+    count += PawnStatInvalidationHooks.EnsureHooked(harmony);
 
     _active = true;
     return PatchApplyResult.Succeeded(this, CompatDecision.Active, count);
@@ -106,27 +68,21 @@ public sealed class ComfortTempCacheModule : PatchModuleBase {
 
   /// <inheritdoc />
   public override void OnWorldOrMapReset() {
-    Interlocked.Increment(ref _version);
+    PawnStatInvalidationHooks.Invalidate();
     Cache.Clear();
-  }
-
-  private static void Invalidate() {
-    if (_active) {
-      Interlocked.Increment(ref _version);
-    }
   }
 
   private static bool PrefixComfortableRange(
     Pawn p,
     ref FloatRange __result,
     ref LookupState __state) {
-    if (!_active || p == null) {
+    if (!_active || p == null || p.thingIDNumber < 0) {
       __state = default;
       return true;
     }
 
     int pawnId = p.thingIDNumber;
-    int ver = Volatile.Read(ref _version);
+    int ver = PawnStatInvalidationHooks.CurrentVersion;
     int tick = Find.TickManager?.TicksGame ?? 0;
 
     if (Cache.TryGet(
@@ -149,7 +105,8 @@ public sealed class ComfortTempCacheModule : PatchModuleBase {
   private static void PostfixComfortableRange(
     FloatRange __result,
     LookupState __state) {
-    if (!__state.Track) {
+    if (!__state.Track ||
+        PawnStatInvalidationHooks.CurrentVersion != __state.Version) {
       return;
     }
     Cache.Set(__state.PawnId, __result, __state.Version, __state.Tick);

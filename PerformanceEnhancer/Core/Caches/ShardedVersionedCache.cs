@@ -14,7 +14,7 @@ public sealed class ShardedVersionedCache<TKey, TValue>
   where TKey : notnull {
   private struct Entry {
     public TValue Value;
-    public int Version;
+    public long Version;
     public int Tick;
   }
 
@@ -71,10 +71,14 @@ public sealed class ShardedVersionedCache<TKey, TValue>
   /// <returns><c>true</c> on a valid cache hit.</returns>
   public bool TryGet(
     TKey key,
-    int expectedVersion,
+    long expectedVersion,
     int currentTick,
     int maxAgeTicks,
     out TValue value) {
+    if (maxAgeTicks < 0) {
+      value = default!;
+      return false;
+    }
     Shard shard = GetShard(key);
     lock (shard.Gate) {
       ref Entry entry = ref CollectionsMarshal.GetValueRefOrNullRef(
@@ -98,7 +102,7 @@ public sealed class ShardedVersionedCache<TKey, TValue>
   /// <param name="value">Value to store.</param>
   /// <param name="version">Source version associated with value.</param>
   /// <param name="currentTick">Current simulation tick.</param>
-  public void Set(TKey key, TValue value, int version, int currentTick) {
+  public void Set(TKey key, TValue value, long version, int currentTick) {
     Shard shard = GetShard(key);
     lock (shard.Gate) {
       if (shard.Map.Count >= _maxPerShard) {
@@ -131,8 +135,9 @@ public sealed class ShardedVersionedCache<TKey, TValue>
     }
   }
 
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
   private Shard GetShard(TKey key) {
     int hash = _comparer.GetHashCode(key);
-    return _shards[hash & _shardMask];
+    return _shards[(hash ^ (hash >>> 16)) & _shardMask];
   }
 }

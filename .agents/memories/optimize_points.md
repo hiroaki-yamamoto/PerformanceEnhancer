@@ -330,7 +330,7 @@ call sites.
   `CompDeepDrill_Patch` cleanly with identical early-exit semantics.
 - **Setting key**: `EnableRepairableEarlyExit`, `EnableDeepDrillFastPath`,
   `EnableHungryPawnTickCache`, `EnableContainerPawnCache`,
-  `EnableFactionPawnTypeCache`.
+  `EnableFactionPawnTypeCache`, `EnableHotPathDiagnosticGuards`.
 
 ### OPT-TPS-11: Alerts Throttling (`RimWorld.AlertsReadout`)
 - **Evidence**:
@@ -359,7 +359,8 @@ call sites.
   `DesignationManager`, `MapDrawer`, `WealthWatcher`, `MemoryThoughtHandler`,
   `PawnRenderTree`), and deferred main-thread commit queues for unsafe APIs
   (Sound, UI Messages).
-- **Setting key**: `EnableParallelPawnTicks` (default: `false`).
+- **Setting key**: `EnableParallelPawnTicks` (default: `false`),
+  `ParallelPawnTickCores` (default: logical CPU core count, live-updatable).
 
 ## A2. FPS & Rendering Optimization Points (`Assembly-CSharp.dll`)
 

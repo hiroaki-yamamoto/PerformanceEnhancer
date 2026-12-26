@@ -153,6 +153,9 @@ public sealed class StyleDominanceCacheModule : PatchModuleBase {
   [ThreadStatic]
   private static Dictionary<BuildableDef, float>? _floorStatCache;
 
+  [ThreadStatic]
+  private static int _scanDepth;
+
   private static volatile bool _active;
 
   /// <summary>Initializes the OPT-TPS-03c module descriptor.</summary>
@@ -191,17 +194,23 @@ public sealed class StyleDominanceCacheModule : PatchModuleBase {
 
   /// <inheritdoc />
   public override void OnWorldOrMapReset() {
-    _floorStatCache?.Clear();
+    if (_scanDepth == 0) {
+      _floorStatCache?.Clear();
+    }
   }
 
   private static void PrefixClearScanCache() {
-    Dictionary<BuildableDef, float> cache =
-      _floorStatCache ??= new Dictionary<BuildableDef, float>(32);
-    cache.Clear();
+    if (_scanDepth++ == 0) {
+      Dictionary<BuildableDef, float> cache =
+        _floorStatCache ??= new Dictionary<BuildableDef, float>(32);
+      cache.Clear();
+    }
   }
 
   private static void FinalizerClearScanCache() {
-    _floorStatCache?.Clear();
+    if (_scanDepth > 0 && --_scanDepth == 0) {
+      _floorStatCache?.Clear();
+    }
   }
 
   private static float GetCachedStyleDominanceStat(
@@ -230,7 +239,7 @@ public sealed class StyleDominanceCacheModule : PatchModuleBase {
       typeof(StatExtension),
       nameof(StatExtension.GetStatValueAbstract),
       new[] { typeof(BuildableDef), typeof(StatDef), typeof(ThingDef) });
-    MethodInfo replacement = AccessTools.Method(
+    MethodInfo replacement = HarmonyPatchHelper.RequireMethod(
       typeof(StyleDominanceCacheModule),
       nameof(GetCachedStyleDominanceStat));
 

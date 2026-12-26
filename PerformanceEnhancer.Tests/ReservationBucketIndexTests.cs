@@ -47,18 +47,19 @@ public sealed class ReservationBucketIndexTests {
     var index = new ReservationBucketIndex<FakeEntry>();
     var e1 = new FakeEntry(1, 10);
     var e2 = new FakeEntry(2, 10);
-    var e3 = new FakeEntry(3, 20);
+    var e3 = new FakeEntry(3, 10);
+    var e4 = new FakeEntry(4, 20);
 
     index.Add(TargetKey.ForThing(999), new FakeEntry(99, 99));
 
     int count = index.Rebuild(
-      new[] { e1, e1, e2, e3 },
+      new[] { e1, e1, e2, e2, e3, e4 },
       static e => TargetKey.ForThing(e.Group));
 
-    Assert.Equal(3, count);
-    Assert.Equal(3, index.Count);
+    Assert.Equal(4, count);
+    Assert.Equal(4, index.Count);
     Assert.Empty(index.GetSnapshot(TargetKey.ForThing(999)));
-    Assert.Equal(2, index.GetSnapshot(TargetKey.ForThing(10)).Length);
+    Assert.Equal(3, index.GetSnapshot(TargetKey.ForThing(10)).Length);
     Assert.Single(index.GetSnapshot(TargetKey.ForThing(20)));
 
     Assert.Equal(

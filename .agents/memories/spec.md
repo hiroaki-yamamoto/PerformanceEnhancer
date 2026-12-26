@@ -104,9 +104,9 @@ unnecessary interface dispatch, string hashing, and float formatting.
   where beneficial without adding external runtime bloat.
 - `Lib.Harmony` (`3.0.0-rc.11`) is referenced with `ExcludeAssets="runtime"`
   so the game/loader supplies the runtime assembly.
-- `Krafs.Rimworld.Ref` (`1.7.5028`) is used for compilation. Verify every
-  patched method signature directly against `1.7.5041 rev1065` metadata
-  before release, because the reference package trails the installed build.
+- `Krafs.Rimworld.Ref` (`1.7.5041`) is used for compilation, matching the
+  installed `1.7.5041 rev1065` build metadata. Still verify patched method
+  signatures whenever RimWorld updates to a newer revision.
 
 # 3. Deliverable Layout and Repository Alignment
 
@@ -196,8 +196,8 @@ flowchart TD
 | `Settings` | Stores all toggle flags, throttling intervals, and `ExposeData`. | `Verse.ModSettings` |
 | `Compat` | Thread-safe startup detector for `vr.missilegirl` submodules. | `ModsConfig`, startup reflection only |
 | `Defs` | `OptimizationModuleDef` metadata descriptor compiled into the mod DLL. | `Verse.Def` |
-| `Modules` | `IPatchModule`, `PatchModuleBase`, `HarmonyPatchHelper`, `PatchModuleRegistry`, and concrete modules. | Harmony + `Assembly-CSharp` |
-| `Core.Caches` | Map-scoped seqlock grids, atomic bucket index, sharded/negative/LRU caches, XML manifest hashing. | None (generic / key-injected) |
+| `Modules` | `IPatchModule`, `PatchModuleBase`, `HarmonyPatchHelper`, lock-free `PatchModuleRegistry` (`FrozenDictionary` + immutable snapshot), `PawnStatInvalidationHooks`, and concrete modules. | Harmony + `Assembly-CSharp` |
+| `Core.Caches` | Map-scoped AoS seqlock grids, atomic bucket index, sharded 64-bit versioned/negative caches (`CollectionsMarshal`), array-backed intrusive LRU, XML manifest hashing. | None (generic / key-injected) |
 | `Core.Collections` | Zero-allocation weighted selection and radial offset struct enumerator. | None |
 | `Core.Compat` | Immutable `CompatStatus`, `CompatDecision`, and `MissileGirlState` policy models. | None |
 | `Core.Pools` | `[ThreadStatic]` scratch lists and rotating cleared array slots. | None |
@@ -285,14 +285,20 @@ otherwise, `Default` is `true` for low/medium-risk exact optimizations and
   - Maintain a per-manager `ReservationBucketIndex<Reservation>` keyed by
     `TargetKey` (packed `bool isThing` + `thingIDNumber` or packed
     `(cell.z & 0xFFFF) << 16 | (cell.x & 0xFFFF)` cell key) mapping to
-    immutable copy-on-write `Reservation[]` snapshots.
+    immutable copy-on-write `Reservation[]` snapshots, using
+    `concurrencyLevel: 1` and single-entry `GroupBuilder` slots to avoid
+    intermediate list allocations on single-reservation rebuilds.
   - Keep the vanilla reservation list authoritative for third-party mod
     inspection; synchronize mutations incrementally on `Reserve` and
     `ReleaseAllForTarget`, and trigger an atomic $O(R)$ copy-on-write
     `Rebuild` on other releases or `ExposeData` without exposing an empty
     window to concurrent readers.
-  - Short-circuit `CanReserve` when the target bucket is empty and vanilla
-    validity/spawn/stack checks pass.
+  - Early-exit `IsReserved` on invalid targets without touching the index,
+    and short-circuit `CanReserve` when the target bucket is empty, vanilla
+    validity/spawn/stack/physical-interaction checks pass, and
+    `Harmony.GetPatchInfo` confirms no foreign mod patches `CanReserve` or
+    `Reserve` (preserving compatibility with mods such as
+    `PUAHSharedStorage`).
   - *Deferred follow-up*: Direct `CanReserveStack` indexing, `Clear` hook,
     and replacing `Enumerable.ToList` inside `Reserve`.
 - **Complexity**: $O(R) \to O(1)$ amortized lookup; $O(R)$ auxiliary space.
@@ -314,8 +320,10 @@ otherwise, `Default` is `true` for low/medium-risk exact optimizations and
   multiple stat, slot-group, terrain, and pollution lookups per cell.
 - **Specification**:
   - Allocate a per-map `StampedFloatGrid` sized to
-    `map.cellIndices.NumGridCells` storing value bits, per-cell and global
-    version stamps, ticks, and striped seqlock sequence counters.
+    `map.cellIndices.NumGridCells` using an array-of-structures `CellSlot[]`
+    layout (packing seqlock, value bits, per-cell/global versions, tick, and
+    cell version into a single 24-byte slot for cache-line locality and
+    single bounds check).
   - Return cached value when stamps match and entry age is within the
     bounded safety TTL (`SettingsDefaults.BeautyCacheMaxAgeTicks = 1024`).
   - Bypass the cache when `countedThings != null` and the cell contains a
@@ -327,7 +335,9 @@ otherwise, `Default` is `true` for low/medium-risk exact optimizations and
 - **Complexity**: $O(C_{rad} \cdot T_{cell}) \to O(C_{rad})$ on hit;
   $O(N_{cells})$ space.
 - **Thread Safety**: Lock-free striped seqlock readers (`StampedFloatGrid`)
-  with pre-compute version capture rejecting stale writebacks.
+  with full memory barriers (`Interlocked.Increment` /
+  `Interlocked.MemoryBarrier`) for strong and weak memory models, plus
+  pre-compute version capture rejecting stale writebacks.
 - **Missile Girl**: **Supersede & deprecate**. Do not use Missile Girl's
   reduced sample count or non-thread-safe `static Pawn curPawn` field.
 - **Verification**: Exact numeric equality (`1e-5` tolerance) with vanilla
@@ -360,7 +370,8 @@ otherwise, `Default` is `true` for low/medium-risk exact optimizations and
     `IdeoUtility.GetStyleDominanceFromCellsCenteredOn` to memoize
     `StatExtension.GetStatValueAbstract(BuildableDef, StatDef, ThingDef)` for
     `StatDefOf.StyleDominance` (when `stuff == null`) per `BuildableDef` in a
-    `[ThreadStatic]` dictionary cleared in prefix and finalizer.
+    `[ThreadStatic]` dictionary guarded by a re-entrancy depth counter
+    (`_scanDepth`) and cleared on outermost entry and finalizer exit.
   - *Deferred follow-up*: `UpdateAllMoodThoughts`,
     `CheckRecalculateSocialThoughts`, `ThoughtWorker_YoungstersMoodBase`, and
     `ThoughtWorker_Precept_AnimalBodySize` colony-wide snapshot caches.
@@ -381,18 +392,22 @@ otherwise, `Default` is `true` for low/medium-risk exact optimizations and
 - **Baseline Issue**: `WorldPawns.GetSituation` repeatedly executes expensive
   quest-reservation scans per off-map pawn.
 - **Specification**:
-  - Memoize exact `QuestManager.IsReservedByAnyQuest(Pawn)` results in an
-    epoch-versioned `ConcurrentDictionary<Pawn, bool>` (bounded to `4,096`
-    entries with atomic approximate count tracking and a `250`-tick safety
-    TTL) keyed to the active `QuestManager` instance and `GenerationCounter`.
+  - Memoize exact `QuestManager.IsReservedByAnyQuest(Pawn)` results in a
+    per-`QuestManager` `ShardedVersionedCache<int, bool>` (attached via
+    `ConditionalWeakTable`, 16 shards, `4,096` max entries, `250`-tick safety
+    TTL) keyed by `Pawn.thingIDNumber` (bypassing uninitialized
+    `thingIDNumber < 0` pawns) and validated against `GenerationCounter` so
+    no strong `Pawn` references are ever pinned.
+  - Reject stale writebacks in the postfix whenever `GenerationCounter`
+    advanced during computation.
   - Advance the generation counter on quest add/remove, pawn discard, faction
     removal, `ExposeData`, and world/map reset.
   - Do **not** adopt heuristic `defName.EndsWith("Addiction")` mothballing.
   - *Deferred follow-up*: Direct `WorldPawns.WorldPawnsTick` profiler guards
     and separate indices for borrowed/caravan/trader world pawns.
 - **Complexity**: $O(W \cdot K_{quest}) \to O(W)$ per tick on cache hit.
-- **Thread Safety**: Lock-free epoch swap via `Interlocked.CompareExchange`
-  (sharing the winning epoch across racing threads) and `ConcurrentDictionary`.
+- **Thread Safety**: Per-shard `Lock` via `ShardedVersionedCache` and atomic
+  `GenerationCounter` with stale-writeback rejection.
 - **Missile Girl**: **Supersede** Soyuz mothball heuristics.
 - **Verification**: Quest pawns retain identical reservation status and
   `WorldPawnSituation` values to vanilla.
@@ -406,10 +421,12 @@ otherwise, `Default` is `true` for low/medium-risk exact optimizations and
   trivial target/bill validity preconditions fail; `TryIssueJobPackage` and
   `TryFindBestIngredientsHelper` incur high allocation pressure.
 - **Specification**:
-  - Add a zero-allocation prefix to `Reachability.CanReach` that exits
-    immediately (`false`) on invalid targets, out-of-bounds cells, or
-    destroyed/unspawned/wrong-map Thing targets before entering BFS/region
-    traversal.
+  - Add a zero-allocation prefix to `Reachability.CanReach` that preserves
+    `ReachabilityImmediate.CanReachImmediate` precedence (while passing
+    through unspawned/wrong-map pawns and keeping unspawned held things
+    whose `MapHeld == map` valid) and exits immediately (`false`) on invalid
+    targets, wrong-`MapHeld` Thing targets, or out-of-bounds start/dest cells
+    before entering BFS/region traversal.
   - Add an early-exit prefix to `WorkGiver_DoBill.TryFindBestIngredientsHelper`
     short-circuiting null/unspawned/empty-ingredient calls before allocating
     region-search delegates and collections.
@@ -436,9 +453,11 @@ otherwise, `Default` is `true` for low/medium-risk exact optimizations and
   groups for unstored items with no valid destination.
 - **Specification**:
   - Maintain a per-map `VersionedNegativeCache` (16 shards, `4,096` max
-    entries, per-shard atomic entry counts, safety TTL
-    `SettingsDefaults.HaulNegativeCacheMaxAgeTicks = 600` ticks) keyed by
-    `(Thing.thingIDNumber, factionId)` for `StoragePriority.Unstored` queries.
+    entries, per-shard `Lock` + `Dictionary<ulong, Stamp>` with
+    `CollectionsMarshal` single-probe lookups and exact shard bounds, safety
+    TTL `SettingsDefaults.HaulNegativeCacheMaxAgeTicks = 600` ticks) keyed by
+    `(Thing.thingIDNumber, factionId)` for `StoragePriority.Unstored` queries
+    (bypassing `thingIDNumber < 0`).
   - Invalidate only the affected map's cache on `HaulDestinationManager`,
     `ReservationManager`, and storage-relevant `Thing.DeSpawn` (skipping
     motes, projectiles, filth, gas, ethereals, and pawns); invalidate all
@@ -449,8 +468,9 @@ otherwise, `Default` is `true` for low/medium-risk exact optimizations and
 - **Complexity**: $O(H \cdot G \cdot C_{cells}) \to O(1)$ on negative-cache
   hit.
 - **Thread Safety**: Atomic `Interlocked.Increment` version counter and
-  sharded `ConcurrentDictionary` with atomic per-shard counts (avoiding
-  lock-all `ConcurrentDictionary.Count` calls).
+  per-shard `Lock` + `CollectionsMarshal` dictionaries with double-checked
+  version validation on write (zero node allocations and no count-drift
+  races).
 - **Missile Girl**: Independent (no conflict).
 - **Verification**: Pawns still haul immediately when a stockpile opens,
   priority rises, or a blocking item moves.
@@ -458,27 +478,32 @@ otherwise, `Default` is `true` for low/medium-risk exact optimizations and
 ### OPT-TPS-07: Stat Calculation Caching
 - **Setting Key**: `EnableStatCache` (Default: `true`, Restart: Yes).
 - **Target**: `RimWorld.StatWorker::GetValue(Thing, bool, int)` plus
-  invalidation hooks on `StatWorker` (`TryClearCache`, `DeleteStatCache`,
-  `ClearCacheForThing`), `Pawn_ApparelTracker` (`Notify_ApparelChanged`),
-  `Pawn_EquipmentTracker` (`Notify_EquipmentAdded`,
-  `Notify_EquipmentRemoved`), `Pawn_HealthTracker` (`Notify_HediffChanged`),
-  `Pawn_GeneTracker` (`AddGene`, `RemoveGene`, `ClearXenogenes`), and
-  `TraitSet` (`GainTrait`, `RemoveTrait`).
+  worker-clear hooks (`TryClearCache`, `DeleteStatCache`,
+  `ClearCacheForThing`) and shared `PawnStatInvalidationHooks` (installed
+  once across `OPT-TPS-07` and `OPT-TPS-08`) on `Pawn_ApparelTracker`
+  (`Notify_ApparelChanged`), `Pawn_EquipmentTracker`
+  (`Notify_EquipmentAdded`, `Notify_EquipmentRemoved`), `Pawn_HealthTracker`
+  (`Notify_HediffChanged`), `Pawn_GeneTracker` (`AddGene`, `RemoveGene`,
+  `ClearXenogenes`), and `TraitSet` (`GainTrait`, `RemoveTrait`).
 - **Baseline Issue**: `GetValue` performs redundant dictionary lookups
   (`TryGetValue` + `ContainsKey` + indexer get/set) and allocates
   `StatCacheEntry` on miss; `GetValueUnfinalized` has 25 loops and 184 calls.
 - **Specification**:
   - Attach a `WorkerCache` (`ShardedVersionedCache<(int ThingId, bool
-    ApplyPostProcess), float>`, 16 shards, `4,096` capacity) per `StatWorker`
-    via `ConditionalWeakTable`.
+    ApplyPostProcess), float>`, 16 shards, `4,096` capacity, 64-bit `long`
+    version stamps) per `StatWorker` via `ConditionalWeakTable`.
+  - Combine per-worker and shared pawn mutation versions losslessly as
+    `((long)(uint)localVer << 32) | (uint)globalVer` for mutable stats (and
+    `(uint)localVer` with `int.MaxValue` TTL for `stat.immutable`).
   - Perform single-probe lookups via `CollectionsMarshal` with zero per-hit
-    allocations, honoring `StatWorker.IGNORE_CACHE`, `stat.immutable` (local
-    version only, `int.MaxValue` TTL), and caller-supplied
-    `cacheStaleAfterTicks`.
+    allocations, honoring `StatWorker.IGNORE_CACHE` and caller-supplied
+    `cacheStaleAfterTicks`, and reject stale writebacks in the postfix if the
+    version changed mid-computation.
   - Leave `GetOffsetsAndFactorsExplanation` uncached.
 - **Complexity**: Single $O(1)$ probe with zero allocation on cache hit.
-- **Thread Safety**: Per-shard `Lock` inside `ShardedVersionedCache` and
-  atomic version counters (`Interlocked.Increment`).
+- **Thread Safety**: Per-shard `Lock` inside `ShardedVersionedCache`,
+  atomic version counters (`Interlocked.Increment`), and stale-writeback
+  rejection.
 - **Missile Girl**: **Supersede & deprecate** `StatWorker_Patch`.
 - **Verification**: Stat values match vanilla across equipment swaps, injuries,
   gene edits, and trait changes.
@@ -486,21 +511,23 @@ otherwise, `Default` is `true` for low/medium-risk exact optimizations and
 ### OPT-TPS-08: Comfortable Temperature Range Caching
 - **Setting Key**: `EnableComfortTempCache` (Default: `true`, Restart: Yes).
 - **Target**: `Verse.GenTemperature::ComfortableTemperatureRange(Pawn)` plus
-  invalidation hooks on `Pawn_ApparelTracker`, `Pawn_EquipmentTracker`,
-  `Pawn_HealthTracker`, `Pawn_GeneTracker`, and `TraitSet`.
+  shared `PawnStatInvalidationHooks` on `Pawn_ApparelTracker`,
+  `Pawn_EquipmentTracker`, `Pawn_HealthTracker`, `Pawn_GeneTracker`, and
+  `TraitSet`.
 - **Baseline Issue**: Allocates 2x delegate, 2x `Enumerable.Sum`, and
   `new FloatRange` per call.
 - **Specification**:
-  - Cache `FloatRange` per pawn `thingIDNumber` in a `ShardedVersionedCache`
-    (16 shards, `2,048` capacity, `SettingsDefaults.StatCacheMaxAgeTicks =
-    600`-tick safety TTL) validated against a global atomic version bumped on
-    apparel, equipment, hediff, gene, and trait mutations.
+  - Cache `FloatRange` per pawn `thingIDNumber` (bypassing
+    `thingIDNumber < 0`) in a `ShardedVersionedCache` (16 shards, `2,048`
+    capacity, `SettingsDefaults.StatCacheMaxAgeTicks = 600`-tick safety TTL)
+    validated against `PawnStatInvalidationHooks.CurrentVersion`, rejecting
+    stale writebacks if the version changed during computation.
   - Delegate cache misses to vanilla `ComfortableTemperatureRange(Pawn)`.
   - *Deferred follow-up*: Replacing the miss-path apparel loop and auditing
     `EqualizeTemperaturesThroughBuilding`.
 - **Complexity**: $O(A_{apparel}) + \text{alloc} \to O(1)$ zero-alloc hit.
-- **Thread Safety**: Per-shard `Lock` via `ShardedVersionedCache`; no
-  per-tick whole-dictionary clear.
+- **Thread Safety**: Per-shard `Lock` via `ShardedVersionedCache` and
+  stale-writeback rejection; no per-tick whole-dictionary clear.
 - **Missile Girl**: **Supersede & deprecate** Missile Girl's per-tick cleared
   static dictionary.
 - **Verification**: Exact `FloatRange` match across apparel/equipment changes,
@@ -519,13 +546,15 @@ otherwise, `Default` is `true` for low/medium-risk exact optimizations and
 - **Specification**:
   - `EnableRegionUpdateSkip` (`OPT-TPS-09a`): Replace `RegisterInRegions`
     with a prefix using `ThreadStaticLists<Region>` scratch buffers, skipping
-    `GetTouchableRegions` when a single-cell thing's valid region matches its
-    atomically stored `(Map, Region)` entry and is already present in
-    `ListerThings`; clear the stamp in `DeregisterInRegions` prefix.
+    `GetTouchableRegions` when a single-cell thing's valid region and exact
+    cell match its atomically stored `(Map, IntVec3, Region)` entry and it is
+    already present in `ListerThings`; clear stale stamps whenever a thing
+    spans multiple cells/regions or in `DeregisterInRegions` prefix.
   - `EnablePathFinderPooling` (`OPT-TPS-09b`): Transpile 6-parameter
     `PathFinder.FindPathNow` to replace `newarr PathRequest` with a
-    `[ThreadStatic]` single-element buffer cleared in a Harmony finalizer so
-    no pawn/map references are retained.
+    `[ThreadStatic]` single-element buffer guarded by a re-entrancy depth
+    counter (`_callDepth` via prefix/finalizer) so nested calls fall back to
+    fresh allocations and outermost exit always clears the slot.
   - *Deferred follow-up*: `Pawn_PathFollower` (`PatherTick`, `NeedNewPath`,
     `TryEnterNextPathCell`, `CostToMoveIntoCell`).
 - **Complexity**: $O(R_{touch}) \to O(1)$ on unchanged single-cell region;
@@ -558,7 +587,8 @@ otherwise, `Default` is `true` for low/medium-risk exact optimizations and
     `WorkGiver_FeedBabyManually.PotentialWorkThingsGlobal` and
     `WorkGiver_FeedPatient.PotentialWorkThingsGlobal` caching per-map
     per-tick `Thing[]` snapshots via `SnapshotSlot<Thing[]>` and
-    `ThreadStaticLists<Thing>`.
+    `ThreadStaticLists<Thing>`, carrying the prefix-captured tick into the
+    postfix via `TickState` for tick consistency.
   - `OPT-TPS-10d`: Reserved settings toggle (0 patches; awaiting safe
     container holder-ownership hooks).
   - `OPT-TPS-10e`: Reserved settings toggle (0 patches; awaiting safe faction
@@ -588,7 +618,9 @@ otherwise, `Default` is `true` for low/medium-risk exact optimizations and
   - *Deferred follow-up*: Per-alert staggered scheduling, per-alert disable/
     interval overrides in Mod Settings, and `AlertsReadoutOnGUI` color caching.
 - **Complexity**: Amortizes $O(A \cdot C_{alert})$ by factor of interval $I$.
-- **Thread Safety**: `Volatile.Read`/`Write` on tick and map-index state.
+- **Thread Safety**: Single atomic 64-bit packed `(mapIndex, tick)` state
+  updated via `Volatile.Read` and `Interlocked.CompareExchange` (zero torn
+  reads).
 - **Missile Girl**: **Supersede or cooperate** with Proton module. When
   Missile Girl Proton is active and `PreferPeAlertThrottlingOverMg` is
   `false` (default), yield to Proton; when `true`, apply PE throttling and
@@ -598,6 +630,10 @@ otherwise, `Default` is `true` for low/medium-risk exact optimizations and
 
 ### OPT-TPS-12: Experimental Parallel Pawn Ticks
 - **Setting Key**: `EnableParallelPawnTicks` (Default: `false`, Restart: Yes).
+- **Additional Setting**: `ParallelPawnTickCores` (`int`, Default:
+  `Environment.ProcessorCount` via
+  `SettingsDefaults.DefaultParallelPawnTickCores`, Range:
+  `1..Environment.ProcessorCount`, Restart: No).
 - **Target**: Experimental parallel tick barrier infrastructure
   (`ParallelPawnTickModule`, `DeferredCommitQueue`, `WorkerSeedProvider`).
 - **Baseline Issue**: Only 10 `Parallel.For`/`ForEach` sites exist in
@@ -608,6 +644,9 @@ otherwise, `Default` is `true` for low/medium-risk exact optimizations and
     `ReservationManager`, `RegionListersUpdater`, `SituationalThoughtHandler`,
     `MapPawns`, `DesignationManager`, `MapDrawer`, `WealthWatcher`,
     `MemoryThoughtHandler`, `PawnRenderTree`).
+  - Expose atomic `MaxDegreeOfParallelism` / `SetMaxDegreeOfParallelism`
+    clamped to `1..Environment.ProcessorCount` and updated live from the
+    Experimental settings tab without requiring a restart.
   - Provide thread-safe splitmix per-entity per-tick seed derivation
     (`WorkerSeedProvider.DeriveSeed`) and a thread-safe FIFO
     `DeferredCommitQueue` drained on the main thread after parallel barriers.
@@ -615,10 +654,10 @@ otherwise, `Default` is `true` for low/medium-risk exact optimizations and
     Missile Girl `Soyuz` is active, and skip activation if incompatible
     parallel-tick mods (`rwmt.rimthreaded`, `overclock.performance`) are
     active.
-  - *Current status*: Barrier infrastructure and conflict guards are active
-    in guarded safe mode (0 Harmony patches); live concurrent `Pawn.Tick`
-    dispatch remains gated until all 10 hazard sites pass multi-hour 1.7.5041
-    soak testing.
+  - *Current status*: Barrier infrastructure, core-limit control, and
+    conflict guards are active in guarded safe mode (0 Harmony patches); live
+    concurrent `Pawn.Tick` dispatch remains gated until all 10 hazard sites
+    pass multi-hour 1.7.5041 soak testing.
 - **Thread Safety**: Lock-free `ConcurrentQueue<Action>` commit queue and
   stateless seed mixing.
 - **Missile Girl**: Yields automatically when Missile Girl `Soyuz` is active.
@@ -707,18 +746,18 @@ otherwise, `Default` is `true` for low/medium-risk exact optimizations and
   `Verse.ColoredText::ClearCache`, and
   `Verse.GenTypes::TryGetMixedAssemblyGenericType`.
 - **Specification**:
-  - Cache `ColoredText.Resolve` results in a thread-safe
-    `BoundedLruCache<string, string>` (capacity `2,048`, `Ordinal` comparer,
-    reusing evicted list nodes for zero steady-state node allocations) while
-    guarding vanilla's static `StringBuilder`s with a `Lock` released in a
-    Harmony finalizer; clear the LRU on `ColoredText.ClearCache` and
-    world/map reset.
-  - Cache `GenTypes.TryGetMixedAssemblyGenericType` lookups permanently per
-    session in a `ConcurrentDictionary<string, Type?>`.
+  - Cache `ColoredText.Resolve` results in a thread-safe, array-backed
+    intrusive `BoundedLruCache<string, string>` (capacity `2,048`, `Ordinal`
+    comparer, zero per-node heap allocations, single-probe lookups) while
+    guarding vanilla's static `StringBuilder`s with a `Lock` using
+    double-checked locking in the prefix and release in a Harmony finalizer;
+    clear the LRU on `ColoredText.ClearCache` and world/map reset.
+  - Cache `GenTypes.TryGetMixedAssemblyGenericType` lookups per session in a
+    bounded `BoundedLruCache<string, Type?>` (capacity `2,048`, `Ordinal`).
   - *Deferred follow-up*: `Rule_String..ctor`,
     `GrammarResolver.ResolveAllFunctions`, and `ColoredText.StripTags`.
-- **Thread Safety**: Per-cache `Lock` for LRU + finalizer-guarded miss path;
-  `ConcurrentDictionary` for generic type lookups.
+- **Thread Safety**: Per-cache `Lock` for both bounded LRUs +
+  double-checked, finalizer-guarded miss path.
 - **Verification**: Rich-text rendering and generic type resolution match
   vanilla on nested tags and empty strings; unit-tested LRU thread safety.
 
@@ -729,8 +768,9 @@ otherwise, `Default` is `true` for low/medium-risk exact optimizations and
 - **Specification**:
   - Compute a deterministic SHA-256 digest (`PE-XML-MANIFEST-V1`) over active
     mod load order, package IDs, names, and sorted `Defs`/`Patches` XML
-    relative paths, file sizes, and UTC write ticks using stack/pooled UTF-8
-    buffers.
+    relative paths, file sizes, and UTC write ticks using
+    `DirectoryInfo.EnumerateFiles` (single-pass metadata scan avoiding extra
+    per-file `stat` calls) and stack/pooled UTF-8 buffers.
   - Atomically persist `PerformanceEnhancer_XmlManifest.sha256` under
     `GenFilePaths.ConfigFolderPath` via temp-file-and-replace and report
     manifest match/update status in the Compatibility tab.
@@ -810,7 +850,8 @@ strictly follow RimWorld's native UI style:
   2. **FPS & GC** (`OPT-FPS-01..03`, `OPT-GC-01..04`)
   3. **Compatibility** (Missile Girl status, Proton override, diagnostics
      toggle, per-module apply summary)
-  4. **Experimental** (`OPT-TPS-12` with explicit warning text)
+  4. **Experimental** (`OPT-TPS-12` with explicit warning text and a live
+     `ParallelPawnTickCores` CPU core slider shown when enabled)
 - Show a subtle native restart banner whenever a restart-required setting is
   changed from the value applied at boot.
 - Provide two native footer buttons: `Reset Defaults` and
@@ -849,6 +890,7 @@ strictly follow RimWorld's native UI style:
 | `EnableTextAndGrammarCache` | `bool` | `true` | Yes | GC |
 | `EnableXmlLoadCache` | `bool` | `true` | Yes | Load |
 | `EnableParallelPawnTicks` | `bool` | `false` | Yes | Exp |
+| `ParallelPawnTickCores` | `int` | `CPU cores` | No | Exp |
 | `EnableDebugDiagnostics` | `bool` | `false` | No | Compat |
 
 Every setting is persisted via `Scribe_Values.Look` inside `ExposeData`.
@@ -884,15 +926,18 @@ components without RimWorld runtime dependencies:
   (`OPT-TPS-02`).
 - Immutable `SnapshotSlot`, `GenerationCounter`, and `ModuleDiagnostics`
   (`OPT-TPS-03`, `OPT-TPS-04`, `OPT-TPS-10`).
-- Negative cache versioning, TTL, and per-shard capacity rollover
-  (`OPT-TPS-06`).
-- Single-probe sharded cache custom comparer, at-capacity update, and
-  concurrency (`OPT-TPS-07`, `OPT-TPS-08`).
-- `EnumFlagHelper` and `ThreadStaticArraySlots` reuse/clearing (`OPT-FPS-01`,
-  `OPT-FPS-02`).
-- `ZeroAllocHelpers.TryRandomByWeight` determinism/boundary selection and
-  `RadialOffsetEnumerator` order (`OPT-GC-01`, `OPT-GC-02`).
-- Bounded LRU determinism, evicted-node reuse, and thread safety (`OPT-GC-03`).
+- Negative cache versioning, TTL, negative-TTL guard, per-shard capacity
+  rollover, and concurrent mutation stress (`OPT-TPS-06`).
+- Single-probe sharded cache custom comparer, 64-bit `long` versions,
+  negative-TTL guard, at-capacity update, and concurrency (`OPT-TPS-07`,
+  `OPT-TPS-08`).
+- `EnumFlagHelper` and `ThreadStaticArraySlots` reuse/clearing/zero-length
+  handling (`OPT-FPS-01`, `OPT-FPS-02`).
+- `ZeroAllocHelpers.TryRandomByWeight` determinism, single-positive RNG
+  parity, boundary selection, and `RadialOffsetEnumerator` order
+  (`OPT-GC-01`, `OPT-GC-02`).
+- Array-backed bounded LRU determinism, capacity-1, dynamic growth, clear
+  recovery, and thread safety (`OPT-GC-03`).
 - `XmlCacheManifest` deterministic hashing (stack and pooled buffers),
   atomic file replacement, and `XmlManifestScanner` change detection
   (`OPT-GC-04`).

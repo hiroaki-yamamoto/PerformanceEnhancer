@@ -38,9 +38,7 @@ public sealed class SnapshotSlot<TSnapshot> where TSnapshot : class {
   /// <param name="version">Version stamp associated with snapshot.</param>
   /// <param name="snapshot">Immutable snapshot instance.</param>
   public void Set(long version, TSnapshot snapshot) {
-    if (snapshot == null) {
-      throw new ArgumentNullException(nameof(snapshot));
-    }
+    ArgumentNullException.ThrowIfNull(snapshot);
     var next = new Envelope(snapshot, version);
     while (true) {
       Envelope? cur = Volatile.Read(ref _current);

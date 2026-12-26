@@ -2,19 +2,25 @@ namespace PerformanceEnhancer.Core.Caches;
 
 /// <summary>
 /// Thread-safe flat grid caching per-cell float values with version stamps
-/// and bounded tick TTL. Readers are lock-free via a striped seqlock so no
-/// reader can ever observe a torn (value, version, tick) tuple.
+/// and bounded tick TTL. Uses an array-of-structures layout so each cell's
+/// fields share a single cache line and lock-free striped seqlock readers
+/// with full memory barriers never observe a torn (value, version, tick)
+/// tuple across strong or weak memory models.
 /// </summary>
 public sealed class StampedFloatGrid {
+  private struct CellSlot {
+    public int SeqLock;
+    public int ValueBits;
+    public int CachedVersion;
+    public int CachedGlobalVersion;
+    public int CachedTick;
+    public int CellVersion;
+  }
+
   private const int StripeCount = 64;
   private const int StripeMask = StripeCount - 1;
 
-  private readonly int[] _valueBits;
-  private readonly int[] _cachedVersions;
-  private readonly int[] _cachedGlobalVersions;
-  private readonly int[] _cachedTicks;
-  private readonly int[] _cellVersions;
-  private readonly int[] _seqLocks;
+  private readonly CellSlot[] _cells;
   private readonly Lock[] _writeStripes;
   private int _globalVersion = 1;
 
@@ -26,12 +32,7 @@ public sealed class StampedFloatGrid {
     if (cellCount < 0) {
       throw new ArgumentOutOfRangeException(nameof(cellCount));
     }
-    _valueBits = new int[cellCount];
-    _cachedVersions = new int[cellCount];
-    _cachedGlobalVersions = new int[cellCount];
-    _cachedTicks = new int[cellCount];
-    _cellVersions = new int[cellCount];
-    _seqLocks = new int[cellCount];
+    _cells = new CellSlot[cellCount];
     _writeStripes = new Lock[StripeCount];
     for (int i = 0; i < StripeCount; i++) {
       _writeStripes[i] = new Lock();
@@ -41,7 +42,7 @@ public sealed class StampedFloatGrid {
   /// <summary>
   /// Gets the total number of cells in this grid.
   /// </summary>
-  public int Length => _valueBits.Length;
+  public int Length => _cells.Length;
 
   /// <summary>
   /// Captures the current version pair for a cell prior to computing its
@@ -55,13 +56,13 @@ public sealed class StampedFloatGrid {
     int index,
     out int cellVersion,
     out int globalVersion) {
-    if ((uint)index >= (uint)_cellVersions.Length) {
+    if ((uint)index >= (uint)_cells.Length) {
       cellVersion = 0;
       globalVersion = 0;
       return false;
     }
     globalVersion = Volatile.Read(ref _globalVersion);
-    cellVersion = Volatile.Read(ref _cellVersions[index]);
+    cellVersion = Volatile.Read(ref _cells[index].CellVersion);
     return true;
   }
 
@@ -79,36 +80,34 @@ public sealed class StampedFloatGrid {
     int currentTick,
     int maxAgeTicks,
     out float value) {
-    if ((uint)index >= (uint)_valueBits.Length) {
+    if ((uint)index >= (uint)_cells.Length || maxAgeTicks < 0) {
       value = 0f;
       return false;
     }
-    int seq1 = Volatile.Read(ref _seqLocks[index]);
+    ref CellSlot cell = ref _cells[index];
+    int seq1 = Volatile.Read(ref cell.SeqLock);
     if (seq1 == 0 || (seq1 & 1) != 0) {
       value = 0f;
       return false;
     }
 
-    int cachedVer = Volatile.Read(ref _cachedVersions[index]);
-    int cachedGlobal = Volatile.Read(ref _cachedGlobalVersions[index]);
-    int cachedTick = Volatile.Read(ref _cachedTicks[index]);
-    int bits = Volatile.Read(ref _valueBits[index]);
+    int cachedVer = Volatile.Read(ref cell.CachedVersion);
+    int cachedGlobal = Volatile.Read(ref cell.CachedGlobalVersion);
+    int cachedTick = Volatile.Read(ref cell.CachedTick);
+    int bits = Volatile.Read(ref cell.ValueBits);
 
-    int seq2 = Volatile.Read(ref _seqLocks[index]);
+    // Ensure payload reads complete before re-checking the sequence counter
+    // on weak memory architectures (e.g., ARM64).
+    Interlocked.MemoryBarrier();
+    int seq2 = Volatile.Read(ref cell.SeqLock);
     if (seq1 != seq2) {
       value = 0f;
       return false;
     }
 
-    if (cachedGlobal != Volatile.Read(ref _globalVersion)) {
-      value = 0f;
-      return false;
-    }
-    if (cachedVer != Volatile.Read(ref _cellVersions[index])) {
-      value = 0f;
-      return false;
-    }
-    if ((uint)(currentTick - cachedTick) > (uint)maxAgeTicks) {
+    if (cachedGlobal != Volatile.Read(ref _globalVersion) ||
+        cachedVer != Volatile.Read(ref cell.CellVersion) ||
+        (uint)(currentTick - cachedTick) > (uint)maxAgeTicks) {
       value = 0f;
       return false;
     }
@@ -132,22 +131,24 @@ public sealed class StampedFloatGrid {
     int currentTick,
     int capturedCellVersion,
     int capturedGlobalVersion) {
-    if ((uint)index >= (uint)_valueBits.Length) {
+    if ((uint)index >= (uint)_cells.Length) {
       return;
     }
     lock (_writeStripes[index & StripeMask]) {
+      ref CellSlot cell = ref _cells[index];
       if (capturedGlobalVersion != Volatile.Read(ref _globalVersion) ||
-          capturedCellVersion != Volatile.Read(ref _cellVersions[index])) {
+          capturedCellVersion != Volatile.Read(ref cell.CellVersion)) {
         return;
       }
-      int seq = _seqLocks[index];
-      Volatile.Write(ref _seqLocks[index], seq + 1);
+      // Full barrier on odd transition prevents payload stores from
+      // reordering before the seqlock becomes odd.
+      int oddSeq = Interlocked.Increment(ref cell.SeqLock);
       Volatile.Write(
-        ref _valueBits[index], BitConverter.SingleToInt32Bits(value));
-      Volatile.Write(ref _cachedVersions[index], capturedCellVersion);
-      Volatile.Write(ref _cachedGlobalVersions[index], capturedGlobalVersion);
-      Volatile.Write(ref _cachedTicks[index], currentTick);
-      Volatile.Write(ref _seqLocks[index], seq + 2);
+        ref cell.ValueBits, BitConverter.SingleToInt32Bits(value));
+      Volatile.Write(ref cell.CachedVersion, capturedCellVersion);
+      Volatile.Write(ref cell.CachedGlobalVersion, capturedGlobalVersion);
+      Volatile.Write(ref cell.CachedTick, currentTick);
+      Volatile.Write(ref cell.SeqLock, oddSeq + 1);
     }
   }
 
@@ -156,10 +157,10 @@ public sealed class StampedFloatGrid {
   /// </summary>
   /// <param name="index">Linear cell index.</param>
   public void InvalidateCell(int index) {
-    if ((uint)index >= (uint)_cellVersions.Length) {
+    if ((uint)index >= (uint)_cells.Length) {
       return;
     }
-    Interlocked.Increment(ref _cellVersions[index]);
+    Interlocked.Increment(ref _cells[index].CellVersion);
   }
 
   /// <summary>

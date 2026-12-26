@@ -54,9 +54,9 @@ public sealed class SectionLayerUnboxModule : PatchModuleBase {
   private static IEnumerable<CodeInstruction> TranspileHasFlag(
     IEnumerable<CodeInstruction> instructions) {
     var list = new List<CodeInstruction>(instructions);
-    MethodInfo enumHasFlag = AccessTools.Method(
+    MethodInfo enumHasFlag = HarmonyPatchHelper.RequireMethod(
       typeof(Enum), nameof(Enum.HasFlag), new[] { typeof(Enum) });
-    MethodInfo fastHasFlag = AccessTools.Method(
+    MethodInfo fastHasFlag = HarmonyPatchHelper.RequireMethod(
       typeof(EnumFlagHelper),
       nameof(EnumFlagHelper.HasFlag),
       new[] { typeof(int), typeof(int) });

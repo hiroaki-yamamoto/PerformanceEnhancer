@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using System.Runtime.InteropServices;
+using PerformanceEnhancer.Core.Pools;
 
 namespace PerformanceEnhancer.Core.Caches;
 
@@ -10,7 +12,12 @@ namespace PerformanceEnhancer.Core.Caches;
 /// </summary>
 /// <typeparam name="TEntry">Entry type stored per target key.</typeparam>
 public sealed class ReservationBucketIndex<TEntry> where TEntry : class {
-  private ConcurrentDictionary<TargetKey, TEntry[]> _buckets = new();
+  private struct GroupBuilder {
+    public TEntry First;
+    public List<TEntry>? Extra;
+  }
+
+  private ConcurrentDictionary<TargetKey, TEntry[]> _buckets = new(1, 16);
   private readonly Lock _writeLock = new();
   private int _count;
 
@@ -133,37 +140,38 @@ public sealed class ReservationBucketIndex<TEntry> where TEntry : class {
     lock (_writeLock) {
       ConcurrentDictionary<TargetKey, TEntry[]> buckets = _buckets;
       int totalRemoved = 0;
-      List<TargetKey>? emptyKeys = null;
-      foreach (KeyValuePair<TargetKey, TEntry[]> kvp in buckets) {
-        TEntry[] arr = kvp.Value;
-        int keepCount = 0;
-        for (int i = 0; i < arr.Length; i++) {
-          if (!predicate(arr[i])) {
-            keepCount++;
-          }
-        }
-        if (keepCount == arr.Length) {
-          continue;
-        }
-        totalRemoved += arr.Length - keepCount;
-        if (keepCount == 0) {
-          emptyKeys ??= new List<TargetKey>();
-          emptyKeys.Add(kvp.Key);
-        } else {
-          var updated = new TEntry[keepCount];
-          int write = 0;
+      List<TargetKey> emptyKeys = ThreadStaticLists<TargetKey>.Rent();
+      try {
+        foreach (KeyValuePair<TargetKey, TEntry[]> kvp in buckets) {
+          TEntry[] arr = kvp.Value;
+          int keepCount = 0;
           for (int i = 0; i < arr.Length; i++) {
             if (!predicate(arr[i])) {
-              updated[write++] = arr[i];
+              keepCount++;
             }
           }
-          buckets[kvp.Key] = updated;
+          if (keepCount == arr.Length) {
+            continue;
+          }
+          totalRemoved += arr.Length - keepCount;
+          if (keepCount == 0) {
+            emptyKeys.Add(kvp.Key);
+          } else {
+            var updated = new TEntry[keepCount];
+            int write = 0;
+            for (int i = 0; i < arr.Length; i++) {
+              if (!predicate(arr[i])) {
+                updated[write++] = arr[i];
+              }
+            }
+            buckets[kvp.Key] = updated;
+          }
         }
-      }
-      if (emptyKeys != null) {
         for (int i = 0; i < emptyKeys.Count; i++) {
           buckets.TryRemove(emptyKeys[i], out _);
         }
+      } finally {
+        ThreadStaticLists<TargetKey>.Return(emptyKeys);
       }
       if (totalRemoved > 0) {
         Volatile.Write(ref _count, _count - totalRemoved);
@@ -175,7 +183,8 @@ public sealed class ReservationBucketIndex<TEntry> where TEntry : class {
   /// <summary>
   /// Atomically replaces all indexed entries from <paramref name="entries"/>
   /// in O(N) time without exposing an empty or partially populated index to
-  /// concurrent lock-free readers.
+  /// concurrent lock-free readers. Avoids intermediate list allocations for
+  /// single-entry buckets.
   /// </summary>
   /// <param name="entries">Authoritative sequence of entries to index.</param>
   /// <param name="keySelector">Extracts the target key for each entry.</param>
@@ -187,14 +196,14 @@ public sealed class ReservationBucketIndex<TEntry> where TEntry : class {
     ArgumentNullException.ThrowIfNull(keySelector);
     lock (_writeLock) {
       int count = entries.Count;
-      var next = new ConcurrentDictionary<TargetKey, TEntry[]>();
       if (count == 0) {
-        Volatile.Write(ref _buckets, next);
+        Volatile.Write(
+          ref _buckets, new ConcurrentDictionary<TargetKey, TEntry[]>(1, 16));
         Volatile.Write(ref _count, 0);
         return 0;
       }
 
-      var grouped = new Dictionary<TargetKey, List<TEntry>>(count);
+      var grouped = new Dictionary<TargetKey, GroupBuilder>(count);
       int total = 0;
       for (int i = 0; i < count; i++) {
         TEntry entry = entries[i];
@@ -202,18 +211,36 @@ public sealed class ReservationBucketIndex<TEntry> where TEntry : class {
           continue;
         }
         TargetKey key = keySelector(entry);
-        if (!grouped.TryGetValue(key, out List<TEntry>? list)) {
-          list = new List<TEntry>(2) { entry };
-          grouped[key] = list;
+        ref GroupBuilder group =
+          ref CollectionsMarshal.GetValueRefOrAddDefault(
+            grouped, key, out bool exists);
+        if (!exists) {
+          group.First = entry;
           total++;
-        } else if (!ContainsReference(list, entry)) {
-          list.Add(entry);
-          total++;
+        } else if (!ReferenceEquals(group.First, entry)) {
+          if (group.Extra == null) {
+            group.Extra = new List<TEntry>(2) { entry };
+            total++;
+          } else if (!ContainsReference(group.Extra, entry)) {
+            group.Extra.Add(entry);
+            total++;
+          }
         }
       }
 
-      foreach (KeyValuePair<TargetKey, List<TEntry>> kvp in grouped) {
-        next[kvp.Key] = kvp.Value.ToArray();
+      var next = new ConcurrentDictionary<TargetKey, TEntry[]>(
+        concurrencyLevel: 1, capacity: grouped.Count);
+      foreach (KeyValuePair<TargetKey, GroupBuilder> kvp in grouped) {
+        GroupBuilder group = kvp.Value;
+        if (group.Extra == null) {
+          next[kvp.Key] = new[] { group.First };
+        } else {
+          int extraCount = group.Extra.Count;
+          var arr = new TEntry[extraCount + 1];
+          arr[0] = group.First;
+          group.Extra.CopyTo(arr, 1);
+          next[kvp.Key] = arr;
+        }
       }
 
       Volatile.Write(ref _buckets, next);
@@ -228,7 +255,7 @@ public sealed class ReservationBucketIndex<TEntry> where TEntry : class {
   public void Clear() {
     lock (_writeLock) {
       Volatile.Write(
-        ref _buckets, new ConcurrentDictionary<TargetKey, TEntry[]>());
+        ref _buckets, new ConcurrentDictionary<TargetKey, TEntry[]>(1, 16));
       Volatile.Write(ref _count, 0);
     }
   }

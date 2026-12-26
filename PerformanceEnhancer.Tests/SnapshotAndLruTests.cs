@@ -42,6 +42,38 @@ public sealed class SnapshotAndLruTests {
     Assert.Equal(10, updatedA);
     Assert.True(cache.TryGet("d", out int vd));
     Assert.Equal(4, vd);
+
+    cache.Clear();
+    Assert.Equal(0, cache.Count);
+    Assert.False(cache.TryGet("a", out _));
+    cache.Set("e", 5);
+    Assert.True(cache.TryGet("e", out int ve));
+    Assert.Equal(5, ve);
+  }
+
+  [Fact]
+  public void BoundedLruHandlesCapacityOneAndDynamicGrowth() {
+    var single = new BoundedLruCache<int, int>(1);
+    single.Set(1, 10);
+    Assert.True(single.TryGet(1, out int v1));
+    Assert.Equal(10, v1);
+    single.Set(2, 20);
+    Assert.False(single.TryGet(1, out _));
+    Assert.True(single.TryGet(2, out int v2));
+    Assert.Equal(20, v2);
+
+    // Exceeds initial backing array capacity (32) to verify dynamic resize.
+    var growing = new BoundedLruCache<int, int>(100);
+    for (int i = 0; i < 120; i++) {
+      growing.Set(i, i * 3);
+    }
+    Assert.Equal(100, growing.Count);
+    Assert.False(growing.TryGet(0, out _));
+    Assert.False(growing.TryGet(19, out _));
+    Assert.True(growing.TryGet(20, out int v20));
+    Assert.Equal(60, v20);
+    Assert.True(growing.TryGet(119, out int v119));
+    Assert.Equal(357, v119);
   }
 
   [Fact]

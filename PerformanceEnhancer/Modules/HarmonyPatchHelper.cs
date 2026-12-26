@@ -24,9 +24,7 @@ internal static class HarmonyPatchHelper {
     Type targetType,
     string methodName,
     Type[]? parameters = null) {
-    MethodInfo? method = parameters == null
-      ? AccessTools.Method(targetType, methodName)
-      : AccessTools.Method(targetType, methodName, parameters);
+    MethodInfo? method = ResolveMethod(targetType, methodName, parameters);
     if (method == null) {
       throw new MissingMethodException(targetType.FullName, methodName);
     }
@@ -58,18 +56,8 @@ internal static class HarmonyPatchHelper {
     string? transpiler = null,
     string? finalizer = null) {
     MethodInfo method = RequireMethod(targetType, methodName, parameters);
-    harmony.Patch(
-      method,
-      prefix: prefix != null ? new HarmonyMethod(patchType, prefix) : null,
-      postfix: postfix != null
-        ? new HarmonyMethod(patchType, postfix)
-        : null,
-      transpiler: transpiler != null
-        ? new HarmonyMethod(patchType, transpiler)
-        : null,
-      finalizer: finalizer != null
-        ? new HarmonyMethod(patchType, finalizer)
-        : null);
+    ApplyPatch(
+      harmony, method, patchType, prefix, postfix, transpiler, finalizer);
     return 1;
   }
 
@@ -97,12 +85,32 @@ internal static class HarmonyPatchHelper {
     string? postfix = null,
     string? transpiler = null,
     string? finalizer = null) {
-    MethodInfo? method = parameters == null
-      ? AccessTools.Method(targetType, methodName)
-      : AccessTools.Method(targetType, methodName, parameters);
+    MethodInfo? method = ResolveMethod(targetType, methodName, parameters);
     if (method == null) {
       return 0;
     }
+    ApplyPatch(
+      harmony, method, patchType, prefix, postfix, transpiler, finalizer);
+    return 1;
+  }
+
+  private static MethodInfo? ResolveMethod(
+    Type targetType,
+    string methodName,
+    Type[]? parameters) {
+    return parameters == null
+      ? AccessTools.Method(targetType, methodName)
+      : AccessTools.Method(targetType, methodName, parameters);
+  }
+
+  private static void ApplyPatch(
+    Harmony harmony,
+    MethodInfo method,
+    Type patchType,
+    string? prefix,
+    string? postfix,
+    string? transpiler,
+    string? finalizer) {
     harmony.Patch(
       method,
       prefix: prefix != null ? new HarmonyMethod(patchType, prefix) : null,
@@ -115,6 +123,5 @@ internal static class HarmonyPatchHelper {
       finalizer: finalizer != null
         ? new HarmonyMethod(patchType, finalizer)
         : null);
-    return 1;
   }
 }

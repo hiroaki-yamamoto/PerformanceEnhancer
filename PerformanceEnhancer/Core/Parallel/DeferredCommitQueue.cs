@@ -19,9 +19,7 @@ public sealed class DeferredCommitQueue {
   /// </summary>
   /// <param name="action">Deferred callback to execute.</param>
   public void Enqueue(Action action) {
-    if (action == null) {
-      throw new ArgumentNullException(nameof(action));
-    }
+    ArgumentNullException.ThrowIfNull(action);
     _queue.Enqueue(action);
   }
 

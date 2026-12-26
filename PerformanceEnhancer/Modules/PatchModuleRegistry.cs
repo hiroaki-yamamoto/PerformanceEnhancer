@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using HarmonyLib;
 using PerformanceEnhancer.Core.Compat;
 using PerformanceEnhancer.Settings;
@@ -6,22 +7,23 @@ using Verse;
 namespace PerformanceEnhancer.Modules;
 
 /// <summary>
-/// Central registry managing guarded Harmony patch application, per-module
-/// status reporting, and world/map cache resets.
+/// Central registry managing guarded Harmony patch application, lock-free
+/// per-module status reporting, and world/map cache resets.
 /// </summary>
 public sealed class PatchModuleRegistry {
   private readonly List<IPatchModule> _modules = new();
-  private readonly Dictionary<string, PatchApplyResult> _results =
-    new(StringComparer.Ordinal);
   private readonly Lock _gate = new();
+
+  private FrozenDictionary<string, PatchApplyResult> _resultsLookup =
+    FrozenDictionary<string, PatchApplyResult>.Empty;
+  private PatchApplyResult[] _resultsSnapshot =
+    Array.Empty<PatchApplyResult>();
 
   /// <summary>
   /// Registers a module before startup initialization runs.
   /// </summary>
   public void Register(IPatchModule module) {
-    if (module == null) {
-      throw new ArgumentNullException(nameof(module));
-    }
+    ArgumentNullException.ThrowIfNull(module);
     lock (_gate) {
       _modules.Add(module);
     }
@@ -36,33 +38,41 @@ public sealed class PatchModuleRegistry {
     OptimizationSettings settings,
     MissileGirlState compat) {
     lock (_gate) {
-      _results.Clear();
+      var results = new Dictionary<string, PatchApplyResult>(
+        _modules.Count, StringComparer.Ordinal);
+      var ordered = new PatchApplyResult[_modules.Count];
+
       for (int i = 0; i < _modules.Count; i++) {
         IPatchModule module = _modules[i];
+        PatchApplyResult result;
         if (!module.IsEnabled(settings)) {
-          _results[module.Id] = PatchApplyResult.Skipped(
+          result = PatchApplyResult.Skipped(
             module,
             new CompatDecision(CompatStatus.DisabledByUser, "Disabled"));
-          continue;
+        } else {
+          CompatDecision decision = module.ResolveCompat(compat, settings);
+          if (!decision.ShouldApply) {
+            result = PatchApplyResult.Skipped(module, decision);
+          } else {
+            try {
+              result = module.Apply(harmony, settings);
+            } catch (Exception ex) {
+              string msg = $"{ex.GetType().Name}: {ex.Message}";
+              Log.Error(
+                $"[PerformanceEnhancer] Module {module.Id} failed to apply " +
+                $"and will remain vanilla: {msg}");
+              result = PatchApplyResult.Failed(module, msg);
+            }
+          }
         }
-
-        CompatDecision decision = module.ResolveCompat(compat, settings);
-        if (!decision.ShouldApply) {
-          _results[module.Id] = PatchApplyResult.Skipped(module, decision);
-          continue;
-        }
-
-        try {
-          PatchApplyResult result = module.Apply(harmony, settings);
-          _results[module.Id] = result;
-        } catch (Exception ex) {
-          string msg = $"{ex.GetType().Name}: {ex.Message}";
-          Log.Error(
-            $"[PerformanceEnhancer] Module {module.Id} failed to apply " +
-            $"and will remain vanilla: {msg}");
-          _results[module.Id] = PatchApplyResult.Failed(module, msg);
-        }
+        results[module.Id] = result;
+        ordered[i] = result;
       }
+
+      Volatile.Write(
+        ref _resultsLookup,
+        results.ToFrozenDictionary(StringComparer.Ordinal));
+      Volatile.Write(ref _resultsSnapshot, ordered);
     }
   }
 
@@ -86,22 +96,18 @@ public sealed class PatchModuleRegistry {
   }
 
   /// <summary>
-  /// Looks up the startup apply result for a module ID.
+  /// Looks up the startup apply result for a module ID without locking.
   /// </summary>
   public bool TryGetResult(string moduleId, out PatchApplyResult? result) {
-    lock (_gate) {
-      return _results.TryGetValue(moduleId, out result);
-    }
+    return Volatile.Read(ref _resultsLookup).TryGetValue(
+      moduleId, out result);
   }
 
   /// <summary>
-  /// Returns a snapshot of all recorded apply results.
+  /// Returns an immutable snapshot array of all recorded apply results
+  /// without allocating or acquiring locks.
   /// </summary>
   public PatchApplyResult[] SnapshotResults() {
-    lock (_gate) {
-      var arr = new PatchApplyResult[_results.Count];
-      _results.Values.CopyTo(arr, 0);
-      return arr;
-    }
+    return Volatile.Read(ref _resultsSnapshot);
   }
 }

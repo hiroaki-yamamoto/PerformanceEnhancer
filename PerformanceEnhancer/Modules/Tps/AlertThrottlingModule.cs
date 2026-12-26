@@ -11,13 +11,18 @@ namespace PerformanceEnhancer.Modules.Tps;
 /// <summary>
 /// OPT-TPS-11: Throttles <see cref="AlertsReadout.AlertsReadoutUpdate"/> to
 /// run at the live user-configured tick interval (no restart required).
-/// Cooperates with Missile Girl Proton by default unless overridden.
+/// Packs (mapIndex, tick) into a single atomic 64-bit state to prevent
+/// torn reads across threads. Cooperates with Missile Girl Proton by default
+/// unless overridden.
 /// </summary>
 public sealed class AlertThrottlingModule : PatchModuleBase {
   public const string ModuleId = "OPT-TPS-11";
 
-  private static int _lastUpdateTick = -1;
-  private static int _lastMapIndex = -999;
+  private const long UninitializedState = long.MinValue;
+
+  // Packed as ((long)mapIndex << 32) | (uint)tick; UninitializedState uses
+  // int.MinValue in the high word, which is never a valid map index.
+  private static long _lastState = UninitializedState;
 
   /// <summary>Initializes the OPT-TPS-11 module descriptor.</summary>
   public AlertThrottlingModule()
@@ -57,8 +62,7 @@ public sealed class AlertThrottlingModule : PatchModuleBase {
 
   /// <inheritdoc />
   public override void OnWorldOrMapReset() {
-    Volatile.Write(ref _lastUpdateTick, -1);
-    Volatile.Write(ref _lastMapIndex, -999);
+    Volatile.Write(ref _lastState, UninitializedState);
   }
 
   private static bool PrefixAlertsUpdate() {
@@ -74,19 +78,25 @@ public sealed class AlertThrottlingModule : PatchModuleBase {
 
     int tick = Find.TickManager?.TicksGame ?? 0;
     int mapIndex = Find.CurrentMap?.Index ?? -1;
-    int prevTick = Volatile.Read(ref _lastUpdateTick);
-    int prevMap = Volatile.Read(ref _lastMapIndex);
+    long nextState = ((long)mapIndex << 32) | (uint)tick;
 
-    if (prevTick >= 0 &&
-        prevMap == mapIndex &&
-        (uint)(tick - prevTick) < (uint)interval) {
-      ModuleDiagnostics.RecordHit(ModuleId);
-      return false;
+    while (true) {
+      long prevState = Volatile.Read(ref _lastState);
+      if (prevState != UninitializedState) {
+        int prevMap = (int)(prevState >> 32);
+        int prevTick = (int)(uint)prevState;
+        if (prevMap == mapIndex &&
+            (uint)(tick - prevTick) < (uint)interval) {
+          ModuleDiagnostics.RecordHit(ModuleId);
+          return false;
+        }
+      }
+
+      if (Interlocked.CompareExchange(
+          ref _lastState, nextState, prevState) == prevState) {
+        ModuleDiagnostics.RecordMiss(ModuleId);
+        return true;
+      }
     }
-
-    Volatile.Write(ref _lastUpdateTick, tick);
-    Volatile.Write(ref _lastMapIndex, mapIndex);
-    ModuleDiagnostics.RecordMiss(ModuleId);
-    return true;
   }
 }

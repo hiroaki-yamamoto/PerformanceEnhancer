@@ -148,6 +148,7 @@ public sealed class HaulStorageCacheModule : PatchModuleBase {
     ref bool __result,
     ref SearchState __state) {
     if (!_active || t == null || map == null ||
+        t.thingIDNumber < 0 ||
         currentPriority != StoragePriority.Unstored) {
       __state = default;
       return true;
@@ -194,12 +195,9 @@ public sealed class HaulStorageCacheModule : PatchModuleBase {
       return;
     }
     ThingCategory category = __instance.def.category;
-    if (category == ThingCategory.Mote ||
-        category == ThingCategory.Projectile ||
-        category == ThingCategory.Filth ||
-        category == ThingCategory.Gas ||
-        category == ThingCategory.Ethereal ||
-        category == ThingCategory.Pawn) {
+    if (category is ThingCategory.Mote or ThingCategory.Projectile or
+        ThingCategory.Filth or ThingCategory.Gas or
+        ThingCategory.Ethereal or ThingCategory.Pawn) {
       return;
     }
     InvalidateMap(__instance.Map);

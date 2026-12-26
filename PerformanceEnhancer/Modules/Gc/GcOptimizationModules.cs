@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Text;
 using HarmonyLib;
 using PerformanceEnhancer.Core.Caches;
@@ -118,8 +117,8 @@ public sealed class TextAndGrammarCacheModule : PatchModuleBase {
   private static readonly BoundedLruCache<string, string> ResolveCache =
     new(SettingsDefaults.ColoredTextCacheCapacity, StringComparer.Ordinal);
   private static readonly Lock ResolveGate = new();
-  private static readonly ConcurrentDictionary<string, Type?>
-    GenericTypeCache = new(StringComparer.Ordinal);
+  private static readonly BoundedLruCache<string, Type?> GenericTypeCache =
+    new(SettingsDefaults.ColoredTextCacheCapacity, StringComparer.Ordinal);
 
   private static volatile bool _active;
 
@@ -202,6 +201,13 @@ public sealed class TextAndGrammarCacheModule : PatchModuleBase {
       return false;
     }
     ResolveGate.Enter();
+    if (ResolveCache.TryGet(raw, out string cachedAfterLock)) {
+      ResolveGate.Exit();
+      __result = cachedAfterLock;
+      __state = false;
+      ModuleDiagnostics.RecordHit(ModuleId);
+      return false;
+    }
     __state = true;
     ModuleDiagnostics.RecordMiss(ModuleId);
     return true;
@@ -235,7 +241,7 @@ public sealed class TextAndGrammarCacheModule : PatchModuleBase {
       __state = false;
       return true;
     }
-    if (GenericTypeCache.TryGetValue(typeName, out Type? cached)) {
+    if (GenericTypeCache.TryGet(typeName, out Type? cached)) {
       type = cached;
       __result = cached != null;
       __state = false;
@@ -255,7 +261,7 @@ public sealed class TextAndGrammarCacheModule : PatchModuleBase {
     if (!__state || string.IsNullOrEmpty(typeName)) {
       return;
     }
-    GenericTypeCache[typeName] = __result ? type : null;
+    GenericTypeCache.Set(typeName, __result ? type : null);
   }
 }
 

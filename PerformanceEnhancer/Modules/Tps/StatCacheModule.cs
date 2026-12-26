@@ -22,9 +22,10 @@ public sealed class StatCacheModule : PatchModuleBase {
 
   private readonly record struct LookupState(
     bool Track,
+    bool Immutable,
     WorkerCache? Cache,
     StatKey Key,
-    int Version,
+    long Version,
     int Tick);
 
   private sealed class WorkerCache {
@@ -35,7 +36,6 @@ public sealed class StatCacheModule : PatchModuleBase {
 
   private static readonly ConditionalWeakTable<StatWorker, WorkerCache>
     WorkerCaches = new();
-  private static int _globalVersion = 1;
   private static AccessTools.FieldRef<StatWorker, StatDef>? _statFieldRef;
   private static volatile bool _active;
 
@@ -81,47 +81,7 @@ public sealed class StatCacheModule : PatchModuleBase {
       harmony, typeof(StatWorker), nameof(StatWorker.ClearCacheForThing),
       new[] { typeof(Thing) }, patch, postfix: nameof(OnWorkerCacheClear));
 
-    count += HarmonyPatchHelper.PatchRequired(
-      harmony, typeof(Pawn_ApparelTracker),
-      nameof(Pawn_ApparelTracker.Notify_ApparelChanged),
-      Type.EmptyTypes, patch, postfix: nameof(OnGlobalStatInvalidated));
-    count += HarmonyPatchHelper.PatchRequired(
-      harmony, typeof(Pawn_EquipmentTracker),
-      nameof(Pawn_EquipmentTracker.Notify_EquipmentAdded),
-      new[] { typeof(ThingWithComps) }, patch,
-      postfix: nameof(OnGlobalStatInvalidated));
-    count += HarmonyPatchHelper.PatchRequired(
-      harmony, typeof(Pawn_EquipmentTracker),
-      nameof(Pawn_EquipmentTracker.Notify_EquipmentRemoved),
-      new[] { typeof(ThingWithComps) }, patch,
-      postfix: nameof(OnGlobalStatInvalidated));
-    count += HarmonyPatchHelper.PatchRequired(
-      harmony, typeof(Pawn_HealthTracker),
-      nameof(Pawn_HealthTracker.Notify_HediffChanged),
-      new[] { typeof(Hediff) }, patch,
-      postfix: nameof(OnGlobalStatInvalidated));
-    count += HarmonyPatchHelper.PatchRequired(
-      harmony, typeof(Pawn_GeneTracker),
-      nameof(Pawn_GeneTracker.AddGene),
-      new[] { typeof(GeneDef), typeof(bool) }, patch,
-      postfix: nameof(OnGlobalStatInvalidated));
-    count += HarmonyPatchHelper.PatchRequired(
-      harmony, typeof(Pawn_GeneTracker),
-      nameof(Pawn_GeneTracker.RemoveGene),
-      new[] { typeof(Gene) }, patch,
-      postfix: nameof(OnGlobalStatInvalidated));
-    count += HarmonyPatchHelper.PatchRequired(
-      harmony, typeof(Pawn_GeneTracker),
-      nameof(Pawn_GeneTracker.ClearXenogenes),
-      Type.EmptyTypes, patch, postfix: nameof(OnGlobalStatInvalidated));
-    count += HarmonyPatchHelper.PatchRequired(
-      harmony, typeof(TraitSet), nameof(TraitSet.GainTrait),
-      new[] { typeof(Trait), typeof(bool) }, patch,
-      postfix: nameof(OnGlobalStatInvalidated));
-    count += HarmonyPatchHelper.PatchRequired(
-      harmony, typeof(TraitSet), nameof(TraitSet.RemoveTrait),
-      new[] { typeof(Trait), typeof(bool) }, patch,
-      postfix: nameof(OnGlobalStatInvalidated));
+    count += PawnStatInvalidationHooks.EnsureHooked(harmony);
 
     _active = true;
     return PatchApplyResult.Succeeded(this, CompatDecision.Active, count);
@@ -129,7 +89,7 @@ public sealed class StatCacheModule : PatchModuleBase {
 
   /// <inheritdoc />
   public override void OnWorldOrMapReset() {
-    Interlocked.Increment(ref _globalVersion);
+    PawnStatInvalidationHooks.Invalidate();
     WorkerCaches.Clear();
   }
 
@@ -143,11 +103,14 @@ public sealed class StatCacheModule : PatchModuleBase {
     }
   }
 
-  private static void OnGlobalStatInvalidated() {
-    if (!_active) {
-      return;
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  private static long ComputeVersion(WorkerCache cache, bool immutable) {
+    int localVer = Volatile.Read(ref cache.Version);
+    if (immutable) {
+      return (uint)localVer;
     }
-    Interlocked.Increment(ref _globalVersion);
+    int globalVer = PawnStatInvalidationHooks.CurrentVersion;
+    return ((long)(uint)localVer << 32) | (uint)globalVer;
   }
 
   private static bool PrefixGetValue(
@@ -181,11 +144,7 @@ public sealed class StatCacheModule : PatchModuleBase {
     var key = new StatKey(
       thing.thingIDNumber, immutable ? applyPostProcess : true);
     int tick = Find.TickManager?.TicksGame ?? 0;
-    int version = immutable
-      ? Volatile.Read(ref cache.Version)
-      : HashCode.Combine(
-        Volatile.Read(ref cache.Version),
-        Volatile.Read(ref _globalVersion));
+    long version = ComputeVersion(cache, immutable);
     // Vanilla checks (tick - entry.gameTick) < cacheStaleAfterTicks.
     // ShardedVersionedCache.TryGet uses <=, so subtract 1 for exact parity.
     int maxAge = immutable ? int.MaxValue : cacheStaleAfterTicks - 1;
@@ -197,13 +156,18 @@ public sealed class StatCacheModule : PatchModuleBase {
       return false;
     }
 
-    __state = new LookupState(true, cache, key, version, tick);
+    __state = new LookupState(true, immutable, cache, key, version, tick);
     ModuleDiagnostics.RecordMiss(ModuleId);
     return true;
   }
 
   private static void PostfixGetValue(float __result, LookupState __state) {
     if (!__state.Track || __state.Cache == null) {
+      return;
+    }
+    // Reject stale writeback if a concurrent mutation invalidated this
+    // version while the stat was being computed.
+    if (ComputeVersion(__state.Cache, __state.Immutable) != __state.Version) {
       return;
     }
     __state.Cache.Values.Set(

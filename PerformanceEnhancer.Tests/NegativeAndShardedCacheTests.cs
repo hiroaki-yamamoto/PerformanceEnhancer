@@ -25,6 +25,40 @@ public sealed class NegativeAndShardedCacheTests {
       cache.MarkInvalid(i * 16, 1, v2, 300);
     }
     Assert.True(cache.IsMarkedInvalid(63 * 16, 1, 300, 100));
+    Assert.False(cache.IsMarkedInvalid(63 * 16, 1, 300, -1));
+  }
+
+  [Fact]
+  public void NegativeCacheIsThreadSafeUnderConcurrentMutations() {
+    var cache = new VersionedNegativeCache(64);
+
+    Parallel.For(0, 6, worker => {
+      for (int i = 0; i < 400; i++) {
+        int ver = cache.CurrentVersion;
+        int itemId = (worker * 29 + i) % 80;
+        cache.MarkInvalid(itemId, worker & 3, ver, i);
+        _ = cache.IsMarkedInvalid(itemId, worker & 3, i, 50);
+        if ((i & 63) == 0) {
+          cache.InvalidateAll();
+        }
+      }
+    });
+
+    cache.Clear();
+    Assert.False(cache.IsMarkedInvalid(0, 0, 0, 100));
+  }
+
+  [Fact]
+  public void ShardedVersionedCacheLongVersionsAndNegativeTtl() {
+    var cache = new ShardedVersionedCache<int, float>(4, 16);
+    long v1 = (1L << 32) | 5U;
+    long v2 = (2L << 32) | 5U;
+
+    cache.Set(42, 12.5f, v1, 100);
+    Assert.True(cache.TryGet(42, v1, 100, 10, out float hit));
+    Assert.Equal(12.5f, hit);
+    Assert.False(cache.TryGet(42, v2, 100, 10, out _));
+    Assert.False(cache.TryGet(42, v1, 100, -1, out _));
   }
 
   [Fact]

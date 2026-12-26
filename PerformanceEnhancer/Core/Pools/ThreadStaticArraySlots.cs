@@ -22,7 +22,10 @@ public static class ThreadStaticArraySlots {
   /// <param name="length">Required array length.</param>
   /// <returns>Zeroed boolean array of exact length.</returns>
   public static bool[] RentClearedBoolArray(int length) {
-    if (length < 0 || length > MaxPooledLength) {
+    if (length == 0) {
+      return Array.Empty<bool>();
+    }
+    if ((uint)length > MaxPooledLength) {
       return new bool[length];
     }
     bool[][] slots = _boolSlots ??= new bool[SlotCount][];

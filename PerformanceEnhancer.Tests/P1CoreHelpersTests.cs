@@ -32,6 +32,8 @@ public sealed class P1CoreHelpersTests {
     bool[] reused = ThreadStaticArraySlots.RentClearedBoolArray(16);
     Assert.Same(a, reused);
     Assert.False(reused[3]);
+    Assert.Same(
+      Array.Empty<bool>(), ThreadStaticArraySlots.RentClearedBoolArray(0));
     ThreadStaticArraySlots.ResetCurrentThread();
   }
 }

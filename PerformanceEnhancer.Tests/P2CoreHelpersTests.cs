@@ -44,6 +44,24 @@ public sealed class P2CoreHelpersTests {
       static () => 0.5f,
       out _);
     Assert.False(okEmpty);
+
+    // Single positive weight still consumes exactly one RNG sample.
+    int rngCalls = 0;
+    var singlePositive = new List<(string Name, float Weight)> {
+      ("zero", 0f),
+      ("only", 2.5f)
+    };
+    bool okSingle = ZeroAllocHelpers.TryRandomByWeight(
+      singlePositive,
+      static x => x.Weight,
+      () => {
+        rngCalls++;
+        return 0.75f;
+      },
+      out var pickSingle);
+    Assert.True(okSingle);
+    Assert.Equal("only", pickSingle.Name);
+    Assert.Equal(1, rngCalls);
   }
 
   [Fact]

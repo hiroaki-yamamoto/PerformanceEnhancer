@@ -1,19 +1,34 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+
 namespace PerformanceEnhancer.Core.Caches;
 
 /// <summary>
-/// Thread-safe bounded least-recently-used (LRU) cache with deterministic
-/// eviction and evicted-node reuse so steady-state writes avoid allocating
-/// new list nodes.
+/// Thread-safe bounded least-recently-used (LRU) cache backed by an
+/// array-based intrusive doubly linked list. Eliminates per-node heap
+/// allocations, improves CPU cache locality, and reuses evicted slots in
+/// O(1) time.
 /// </summary>
 /// <typeparam name="TKey">Lookup key type.</typeparam>
 /// <typeparam name="TValue">Cached value type.</typeparam>
 public sealed class BoundedLruCache<TKey, TValue> where TKey : notnull {
-  private readonly record struct Entry(TKey Key, TValue Value);
+  private struct Node {
+    public TKey Key;
+    public TValue Value;
+    public int Prev;
+    public int Next;
+  }
+
+  private const int None = -1;
+  private const int InitialArrayCap = 32;
 
   private readonly int _capacity;
-  private readonly Dictionary<TKey, LinkedListNode<Entry>> _map;
-  private readonly LinkedList<Entry> _order = new();
+  private readonly Dictionary<TKey, int> _map;
   private readonly Lock _gate = new();
+  private Node[] _nodes;
+  private int _allocated;
+  private int _head = None;
+  private int _tail = None;
 
   /// <summary>
   /// Creates a bounded LRU cache.
@@ -27,7 +42,9 @@ public sealed class BoundedLruCache<TKey, TValue> where TKey : notnull {
       throw new ArgumentOutOfRangeException(nameof(capacity));
     }
     _capacity = capacity;
-    _map = new Dictionary<TKey, LinkedListNode<Entry>>(capacity, comparer);
+    int initialCap = Math.Min(capacity, InitialArrayCap);
+    _map = new Dictionary<TKey, int>(initialCap, comparer);
+    _nodes = new Node[initialCap];
   }
 
   /// <summary>
@@ -54,12 +71,12 @@ public sealed class BoundedLruCache<TKey, TValue> where TKey : notnull {
   /// <returns><c>true</c> if the key was present.</returns>
   public bool TryGet(TKey key, out TValue value) {
     lock (_gate) {
-      if (_map.TryGetValue(key, out LinkedListNode<Entry>? node)) {
-        if (!ReferenceEquals(node, _order.First)) {
-          _order.Remove(node);
-          _order.AddFirst(node);
-        }
-        value = node.Value.Value;
+      ref int indexRef = ref CollectionsMarshal.GetValueRefOrNullRef(
+        _map, key);
+      if (!Unsafe.IsNullRef(ref indexRef)) {
+        int index = indexRef;
+        MoveToFront(index);
+        value = _nodes[index].Value;
         return true;
       }
       value = default!;
@@ -69,43 +86,98 @@ public sealed class BoundedLruCache<TKey, TValue> where TKey : notnull {
 
   /// <summary>
   /// Inserts or updates a key-value pair, reusing the evicted
-  /// least-recently-used node when capacity is reached.
+  /// least-recently-used slot when capacity is reached.
   /// </summary>
   /// <param name="key">Cache key.</param>
   /// <param name="value">Cache value.</param>
   public void Set(TKey key, TValue value) {
     lock (_gate) {
-      if (_map.TryGetValue(key, out LinkedListNode<Entry>? existing)) {
-        existing.Value = new Entry(key, value);
-        if (!ReferenceEquals(existing, _order.First)) {
-          _order.Remove(existing);
-          _order.AddFirst(existing);
-        }
+      ref int existingRef = ref CollectionsMarshal.GetValueRefOrNullRef(
+        _map, key);
+      if (!Unsafe.IsNullRef(ref existingRef)) {
+        int existing = existingRef;
+        _nodes[existing].Value = value;
+        MoveToFront(existing);
         return;
       }
 
-      LinkedListNode<Entry> node;
-      if (_map.Count >= _capacity && _order.Last != null) {
-        node = _order.Last;
-        _order.RemoveLast();
-        _map.Remove(node.Value.Key);
-        node.Value = new Entry(key, value);
+      int slot;
+      if (_map.Count >= _capacity && _tail != None) {
+        slot = _tail;
+        TKey evictedKey = _nodes[slot].Key;
+        Detach(slot);
+        _map.Remove(evictedKey);
       } else {
-        node = new LinkedListNode<Entry>(new Entry(key, value));
+        slot = AllocateSlot();
       }
 
-      _order.AddFirst(node);
-      _map[key] = node;
+      _nodes[slot] = new Node {
+        Key = key,
+        Value = value,
+        Prev = None,
+        Next = None
+      };
+      AttachFront(slot);
+      _map[key] = slot;
     }
   }
 
   /// <summary>
-  /// Removes all entries from the cache.
+  /// Removes all entries from the cache and clears stored references.
   /// </summary>
   public void Clear() {
     lock (_gate) {
       _map.Clear();
-      _order.Clear();
+      if (_allocated > 0) {
+        Array.Clear(_nodes, 0, _allocated);
+      }
+      _allocated = 0;
+      _head = None;
+      _tail = None;
     }
+  }
+
+  private int AllocateSlot() {
+    if (_allocated == _nodes.Length) {
+      int nextLength = (int)Math.Min((long)_nodes.Length * 2, _capacity);
+      Array.Resize(ref _nodes, nextLength);
+    }
+    return _allocated++;
+  }
+
+  private void MoveToFront(int index) {
+    if (index == _head) {
+      return;
+    }
+    Detach(index);
+    AttachFront(index);
+  }
+
+  private void Detach(int index) {
+    int prev = _nodes[index].Prev;
+    int next = _nodes[index].Next;
+    if (prev != None) {
+      _nodes[prev].Next = next;
+    } else {
+      _head = next;
+    }
+    if (next != None) {
+      _nodes[next].Prev = prev;
+    } else {
+      _tail = prev;
+    }
+    _nodes[index].Prev = None;
+    _nodes[index].Next = None;
+  }
+
+  private void AttachFront(int index) {
+    _nodes[index].Prev = None;
+    _nodes[index].Next = _head;
+    if (_head != None) {
+      _nodes[_head].Prev = index;
+    } else {
+      _tail = index;
+    }
+    _head = index;
   }
 }

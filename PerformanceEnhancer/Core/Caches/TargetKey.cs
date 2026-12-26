@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace PerformanceEnhancer.Core.Caches;
 
 /// <summary>
@@ -28,6 +30,7 @@ public readonly struct TargetKey : IEquatable<TargetKey> {
   /// </summary>
   /// <param name="thingId">The Thing's <c>thingIDNumber</c>.</param>
   /// <returns>A packed <see cref="TargetKey"/> for the Thing.</returns>
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
   public static TargetKey ForThing(int thingId) {
     return new TargetKey(ThingFlag | (uint)thingId);
   }
@@ -37,6 +40,7 @@ public readonly struct TargetKey : IEquatable<TargetKey> {
   /// </summary>
   /// <param name="cellIndex">Linear grid index of the cell.</param>
   /// <returns>A packed <see cref="TargetKey"/> for the cell.</returns>
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
   public static TargetKey ForCell(int cellIndex) {
     return new TargetKey((uint)cellIndex);
   }
@@ -46,6 +50,7 @@ public readonly struct TargetKey : IEquatable<TargetKey> {
   /// </summary>
   /// <param name="other">Other key to compare.</param>
   /// <returns><c>true</c> if both kind and ID match.</returns>
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
   public bool Equals(TargetKey other) => _packed == other._packed;
 
   /// <inheritdoc />
@@ -53,8 +58,13 @@ public readonly struct TargetKey : IEquatable<TargetKey> {
     obj is TargetKey other && Equals(other);
 
   /// <inheritdoc />
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
   public override int GetHashCode() {
-    return HashCode.Combine(_packed);
+    unchecked {
+      int lo = (int)_packed;
+      int hi = (int)(_packed >> 32);
+      return (lo * 397) ^ hi;
+    }
   }
 
   /// <summary>Equality operator.</summary>

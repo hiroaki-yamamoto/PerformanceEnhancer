@@ -30,12 +30,14 @@ public static class ZeroAllocHelpers {
 
     float totalWeight = 0f;
     int lastPositiveIndex = -1;
+    int positiveCount = 0;
     int count = items.Count;
     for (int i = 0; i < count; i++) {
       float w = weightSelector(items[i]);
       if (w > 0f) {
         totalWeight += w;
         lastPositiveIndex = i;
+        positiveCount++;
       }
     }
 
@@ -44,9 +46,15 @@ public static class ZeroAllocHelpers {
       return false;
     }
 
+    // Always invoke nextUnitSample exactly once for RNG stream parity.
     float target = nextUnitSample() * totalWeight;
+    if (positiveCount == 1) {
+      result = items[lastPositiveIndex];
+      return true;
+    }
+
     float accum = 0f;
-    for (int i = 0; i < count; i++) {
+    for (int i = 0; i <= lastPositiveIndex; i++) {
       T candidate = items[i];
       float w = weightSelector(candidate);
       if (w <= 0f) {

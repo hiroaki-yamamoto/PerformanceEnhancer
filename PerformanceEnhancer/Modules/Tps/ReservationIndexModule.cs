@@ -1,3 +1,5 @@
+using System.Collections.ObjectModel;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using HarmonyLib;
 using PerformanceEnhancer.Core.Caches;
@@ -115,10 +117,10 @@ public sealed class ReservationIndexModule : PatchModuleBase {
       typeof(ReservationLayerDef),
       typeof(bool)
     };
-    System.Reflection.MethodInfo canReserveMethod =
+    MethodInfo canReserveMethod =
       HarmonyPatchHelper.RequireMethod(
         target, nameof(ReservationManager.CanReserve), canReserveArgs);
-    System.Reflection.MethodInfo reserveMethod =
+    MethodInfo reserveMethod =
       HarmonyPatchHelper.RequireMethod(
         target, nameof(ReservationManager.Reserve));
     if (!HasForeignPatches(canReserveMethod) &&
@@ -168,7 +170,7 @@ public sealed class ReservationIndexModule : PatchModuleBase {
     int Version,
     int Count);
 
-  private static bool HasForeignPatches(System.Reflection.MethodBase method) {
+  private static bool HasForeignPatches(MethodBase method) {
     Patches? info = Harmony.GetPatchInfo(method);
     if (info == null) {
       return false;
@@ -181,7 +183,7 @@ public sealed class ReservationIndexModule : PatchModuleBase {
   }
 
   private static bool HasForeignOwner(
-    System.Collections.ObjectModel.ReadOnlyCollection<Patch>? patches,
+    ReadOnlyCollection<Patch>? patches,
     string selfOwner) {
     if (patches == null) {
       return false;
@@ -232,7 +234,9 @@ public sealed class ReservationIndexModule : PatchModuleBase {
         return;
       }
       state.MutationVersion++;
-      Volatile.Write(ref state.SyncedCount, -1);
+      if (state.SyncedCount != count) {
+        Volatile.Write(ref state.SyncedCount, -1);
+      }
     }
   }
 
@@ -296,6 +300,11 @@ public sealed class ReservationIndexModule : PatchModuleBase {
     ref bool __result) {
     if (!_active) {
       return true;
+    }
+    if (!target.IsValid) {
+      __result = false;
+      ModuleDiagnostics.RecordHit(ModuleId);
+      return false;
     }
     ReservationManager.Reservation[] bucket = GetBucket(__instance, target);
     ModuleDiagnostics.RecordHit(ModuleId);

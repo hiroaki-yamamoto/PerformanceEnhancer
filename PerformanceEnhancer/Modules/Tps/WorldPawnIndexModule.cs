@@ -1,5 +1,6 @@
-using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using HarmonyLib;
+using PerformanceEnhancer.Core.Caches;
 using PerformanceEnhancer.Core.Compat;
 using PerformanceEnhancer.Core.Diagnostics;
 using PerformanceEnhancer.Core.Lifecycle;
@@ -12,9 +13,10 @@ namespace PerformanceEnhancer.Modules.Tps;
 /// <summary>
 /// OPT-TPS-04: Memoizes exact
 /// <see cref="QuestManager.IsReservedByAnyQuest(Pawn)"/> results per
-/// quest-state generation (plus bounded safety TTL) so world-pawn ticks
-/// resolve quest reservations in O(1) with zero false negatives or
-/// positives. Supersedes Missile Girl's heuristic Soyuz mothballing.
+/// quest-state generation (plus bounded safety TTL) in a sharded value-type
+/// cache keyed by <c>thingIDNumber</c> so world-pawn ticks resolve quest
+/// reservations in O(1) without pinning <see cref="Pawn"/> references.
+/// Supersedes Missile Girl's heuristic Soyuz mothballing.
 /// </summary>
 public sealed class WorldPawnIndexModule : PatchModuleBase {
   public const string ModuleId = "OPT-TPS-04";
@@ -22,23 +24,16 @@ public sealed class WorldPawnIndexModule : PatchModuleBase {
   private const int SafetyTtlTicks = 250;
   private const int MaxCachedEntries = 4096;
 
-  private sealed class CacheEpoch(
-    QuestManager manager,
-    long version,
-    int startTick) {
-    public readonly QuestManager Manager = manager;
-    public readonly long Version = version;
-    public readonly int StartTick = startTick;
-    public readonly ConcurrentDictionary<Pawn, bool> Results = new();
-    public int ApproxCount;
-  }
-
   private readonly record struct LookupState(
-    CacheEpoch? Epoch,
-    Pawn? Pawn);
+    bool Track,
+    ShardedVersionedCache<int, bool>? Cache,
+    int PawnId,
+    long Version,
+    int Tick);
 
+  private static readonly ConditionalWeakTable<QuestManager,
+    ShardedVersionedCache<int, bool>> ManagerCaches = new();
   private static readonly GenerationCounter QuestVersion = new();
-  private static CacheEpoch? _epoch;
   private static volatile bool _active;
 
   /// <summary>Initializes the OPT-TPS-04 module descriptor.</summary>
@@ -92,8 +87,8 @@ public sealed class WorldPawnIndexModule : PatchModuleBase {
 
   /// <inheritdoc />
   public override void OnWorldOrMapReset() {
-    Volatile.Write(ref _epoch, null);
     QuestVersion.Advance();
+    ManagerCaches.Clear();
   }
 
   private static void Invalidate() {
@@ -105,31 +100,28 @@ public sealed class WorldPawnIndexModule : PatchModuleBase {
     Pawn p,
     ref bool __result,
     ref LookupState __state) {
-    if (!_active || p == null || __instance == null) {
+    if (!_active || p == null || __instance == null ||
+        p.thingIDNumber < 0) {
       __state = default;
       return true;
     }
 
-    int tick = Find.TickManager?.TicksGame ?? 0;
+    ShardedVersionedCache<int, bool> cache = ManagerCaches.GetValue(
+      __instance,
+      static _ => new ShardedVersionedCache<int, bool>(
+        shardCount: 16, totalCapacity: MaxCachedEntries));
+    int pawnId = p.thingIDNumber;
     long ver = QuestVersion.Current;
-    CacheEpoch? epoch = Volatile.Read(ref _epoch);
+    int tick = Find.TickManager?.TicksGame ?? 0;
 
-    if (epoch == null ||
-        !ReferenceEquals(epoch.Manager, __instance) ||
-        epoch.Version != ver ||
-        (uint)(tick - epoch.StartTick) > SafetyTtlTicks) {
-      var next = new CacheEpoch(__instance, ver, tick);
-      CacheEpoch? previous = Interlocked.CompareExchange(
-        ref _epoch, next, epoch);
-      epoch = ReferenceEquals(previous, epoch) ? next : previous ?? next;
-    } else if (epoch.Results.TryGetValue(p, out bool cached)) {
+    if (cache.TryGet(pawnId, ver, tick, SafetyTtlTicks, out bool cached)) {
       __result = cached;
       __state = default;
       ModuleDiagnostics.RecordHit(ModuleId);
       return false;
     }
 
-    __state = new LookupState(epoch, p);
+    __state = new LookupState(true, cache, pawnId, ver, tick);
     ModuleDiagnostics.RecordMiss(ModuleId);
     return true;
   }
@@ -137,21 +129,13 @@ public sealed class WorldPawnIndexModule : PatchModuleBase {
   private static void PostfixIsReservedByAnyQuest(
     bool __result,
     LookupState __state) {
-    CacheEpoch? epoch = __state.Epoch;
-    if (epoch == null || __state.Pawn == null) {
+    if (!__state.Track || __state.Cache == null) {
       return;
     }
-    if (epoch.Version != QuestVersion.Current) {
+    if (__state.Version != QuestVersion.Current) {
       return;
     }
-    if (Volatile.Read(ref epoch.ApproxCount) >= MaxCachedEntries) {
-      epoch.Results.Clear();
-      Volatile.Write(ref epoch.ApproxCount, 0);
-    }
-    if (epoch.Results.TryAdd(__state.Pawn, __result)) {
-      Interlocked.Increment(ref epoch.ApproxCount);
-    } else {
-      epoch.Results[__state.Pawn] = __result;
-    }
+    __state.Cache.Set(
+      __state.PawnId, __result, __state.Version, __state.Tick);
   }
 }

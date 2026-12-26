@@ -20,6 +20,8 @@ public sealed class StampedFloatGridTests {
 
     // Past TTL misses
     Assert.False(grid.TryGet(5, 1125, 1024, out _));
+    // Negative TTL never hits
+    Assert.False(grid.TryGet(5, 100, -1, out _));
 
     // Invalidate cell drops entry and rejects stale writeback
     Assert.True(grid.TryCaptureVersion(5, out int staleCv, out int staleGv));
