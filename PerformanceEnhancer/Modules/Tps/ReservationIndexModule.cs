@@ -323,7 +323,7 @@ public sealed class ReservationIndexModule : PatchModuleBase {
     if (map == null || reserversOut == null) {
       return true;
     }
-    map.physicalInteractionReservationManager.ReserversOf(
+    map.physicalInteractionReservationManager?.ReserversOf(
       target, reserversOut);
     ReservationManager.Reservation[] bucket = GetBucket(__instance, target);
     for (int i = 0; i < bucket.Length; i++) {

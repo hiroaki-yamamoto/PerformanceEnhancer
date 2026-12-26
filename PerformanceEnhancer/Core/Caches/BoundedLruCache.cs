@@ -38,9 +38,7 @@ public sealed class BoundedLruCache<TKey, TValue> where TKey : notnull {
   public BoundedLruCache(
     int capacity,
     IEqualityComparer<TKey>? comparer = null) {
-    if (capacity < 1) {
-      throw new ArgumentOutOfRangeException(nameof(capacity));
-    }
+    ArgumentOutOfRangeException.ThrowIfLessThan(capacity, 1);
     _capacity = capacity;
     int initialCap = Math.Min(capacity, InitialArrayCap);
     _map = new Dictionary<TKey, int>(initialCap, comparer);
@@ -92,6 +90,26 @@ public sealed class BoundedLruCache<TKey, TValue> where TKey : notnull {
   /// <param name="value">Cache value.</param>
   public void Set(TKey key, TValue value) {
     lock (_gate) {
+      if (_map.Count < _capacity) {
+        ref int slotRef = ref CollectionsMarshal.GetValueRefOrAddDefault(
+          _map, key, out bool exists);
+        if (exists) {
+          _nodes[slotRef].Value = value;
+          MoveToFront(slotRef);
+          return;
+        }
+        int newSlot = AllocateSlot();
+        slotRef = newSlot;
+        _nodes[newSlot] = new Node {
+          Key = key,
+          Value = value,
+          Prev = None,
+          Next = None
+        };
+        AttachFront(newSlot);
+        return;
+      }
+
       ref int existingRef = ref CollectionsMarshal.GetValueRefOrNullRef(
         _map, key);
       if (!Unsafe.IsNullRef(ref existingRef)) {
@@ -102,7 +120,7 @@ public sealed class BoundedLruCache<TKey, TValue> where TKey : notnull {
       }
 
       int slot;
-      if (_map.Count >= _capacity && _tail != None) {
+      if (_tail != None) {
         slot = _tail;
         TKey evictedKey = _nodes[slot].Key;
         Detach(slot);

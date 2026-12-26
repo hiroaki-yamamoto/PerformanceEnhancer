@@ -128,7 +128,8 @@ public sealed class HaulStorageCacheModule : PatchModuleBase {
     count += HarmonyPatchHelper.PatchRequired(
       harmony, typeof(Thing), nameof(Thing.DeSpawn),
       new[] { typeof(DestroyMode) }, patch,
-      prefix: nameof(OnThingDeSpawning));
+      prefix: nameof(PrefixThingDeSpawn),
+      finalizer: nameof(FinalizerThingDeSpawn));
 
     _active = true;
     return PatchApplyResult.Succeeded(this, CompatDecision.Active, count);
@@ -190,17 +191,29 @@ public sealed class HaulStorageCacheModule : PatchModuleBase {
       __state.Tick);
   }
 
-  private static void OnThingDeSpawning(Thing __instance) {
+  private static void PrefixThingDeSpawn(
+    Thing __instance,
+    out Map? __state) {
     if (!_active || __instance?.def == null) {
+      __state = null;
       return;
     }
     ThingCategory category = __instance.def.category;
     if (category is ThingCategory.Mote or ThingCategory.Projectile or
         ThingCategory.Filth or ThingCategory.Gas or
         ThingCategory.Ethereal or ThingCategory.Pawn) {
+      __state = null;
       return;
     }
-    InvalidateMap(__instance.Map);
+    // Capture map before DeSpawn clears it, then invalidate after removal so
+    // concurrent searches cannot cache a stale failure for the freed cell.
+    __state = __instance.Map;
+  }
+
+  private static void FinalizerThingDeSpawn(Map? __state) {
+    if (_active && __state != null) {
+      InvalidateMap(__state);
+    }
   }
 
   private static void InvalidateHaulMap(HaulDestinationManager __instance) {

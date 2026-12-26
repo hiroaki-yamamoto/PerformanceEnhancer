@@ -10,9 +10,9 @@ namespace PerformanceEnhancer.Modules.Tps;
 
 /// <summary>
 /// OPT-TPS-05: Adds zero-allocation fast-exit validation ahead of expensive
-/// BFS/region work in <see cref="Reachability.CanReach"/> and
-/// <see cref="WorkGiver_DoBill"/> ingredient search without altering
-/// vanilla job or reachability semantics.
+/// BFS/region work in <c>Reachability.CanReach</c> (4-parameter overload) and
+/// <see cref="WorkGiver_DoBill"/> ingredient search without altering vanilla
+/// job or reachability semantics.
 /// </summary>
 public sealed class WorkSearchReorderModule : PatchModuleBase {
   public const string ModuleId = "OPT-TPS-05";

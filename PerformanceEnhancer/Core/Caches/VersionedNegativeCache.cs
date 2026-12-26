@@ -33,9 +33,7 @@ public sealed class VersionedNegativeCache {
   /// </summary>
   /// <param name="totalCapacity">Max entries across all shards.</param>
   public VersionedNegativeCache(int totalCapacity = 4096) {
-    if (totalCapacity < ShardCount) {
-      throw new ArgumentOutOfRangeException(nameof(totalCapacity));
-    }
+    ArgumentOutOfRangeException.ThrowIfLessThan(totalCapacity, ShardCount);
     _maxEntriesPerShard = Math.Max(1, totalCapacity / ShardCount);
     int initialCap = Math.Min(32, _maxEntriesPerShard);
     _shards = new Shard[ShardCount];

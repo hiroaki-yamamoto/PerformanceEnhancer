@@ -46,9 +46,7 @@ public sealed class ShardedVersionedCache<TKey, TValue>
       throw new ArgumentOutOfRangeException(
         nameof(shardCount), "Must be a power of two.");
     }
-    if (totalCapacity < shardCount) {
-      throw new ArgumentOutOfRangeException(nameof(totalCapacity));
-    }
+    ArgumentOutOfRangeException.ThrowIfLessThan(totalCapacity, shardCount);
     _comparer = comparer ?? EqualityComparer<TKey>.Default;
     _shards = new Shard[shardCount];
     _shardMask = shardCount - 1;

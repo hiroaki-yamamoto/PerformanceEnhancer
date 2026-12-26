@@ -26,7 +26,11 @@ public static class ParallelPawnDispatcher {
   /// <param name="idSelector">Stable integer ID selector per item.</param>
   /// <param name="action">Work delegate invoked for each item.</param>
   /// <param name="commitQueue">Deferred main-thread action queue.</param>
-  /// <param name="onError">Optional error callback on calling thread.</param>
+  /// <param name="onError">
+  /// Optional error callback invoked on the calling thread. When <c>null</c>
+  /// during parallel execution, worker exceptions are counted in
+  /// <see cref="ParallelTickContext.TotalErrors"/> without aborting the batch.
+  /// </param>
   /// <returns>
   /// <c>true</c> if items ran through the parallel barrier; <c>false</c> if
   /// they executed sequentially on the calling thread.

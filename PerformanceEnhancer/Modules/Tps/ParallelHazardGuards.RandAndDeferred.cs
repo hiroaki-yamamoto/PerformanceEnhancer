@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Reflection.Emit;
 using HarmonyLib;
 using PerformanceEnhancer.Core.Parallel;
+using PerformanceEnhancer.Core.Pools;
 using RimWorld;
 using UnityEngine;
 using Verse;
@@ -183,21 +184,24 @@ internal static partial class ParallelHazardGuards {
         return false;
       }
     }
-    List<int> tmp = ParallelTickContext.WorkerTmpRange;
-    tmp.Clear();
-    for (int n = from; n <= to; n++) {
-      tmp.Add(n);
-    }
-    for (int i = tmp.Count - 1; i > 0; i--) {
-      int swapIdx = NextWorkerRangeInclusive(0, i);
-      (tmp[i], tmp[swapIdx]) = (tmp[swapIdx], tmp[i]);
-    }
-    for (int i = 0; i < tmp.Count; i++) {
-      if (predicate(tmp[i])) {
-        value = tmp[i];
-        __result = true;
-        return false;
+    List<int> tmp = ThreadStaticLists<int>.Rent();
+    try {
+      for (int n = from; n <= to; n++) {
+        tmp.Add(n);
       }
+      for (int i = tmp.Count - 1; i > 0; i--) {
+        int swapIdx = NextWorkerRangeInclusive(0, i);
+        (tmp[i], tmp[swapIdx]) = (tmp[swapIdx], tmp[i]);
+      }
+      for (int i = 0; i < tmp.Count; i++) {
+        if (predicate(tmp[i])) {
+          value = tmp[i];
+          __result = true;
+          return false;
+        }
+      }
+    } finally {
+      ThreadStaticLists<int>.Return(tmp);
     }
     value = 0;
     __result = false;

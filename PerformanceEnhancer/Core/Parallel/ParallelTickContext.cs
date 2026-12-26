@@ -32,9 +32,6 @@ public static class ParallelTickContext {
   [ThreadStatic]
   private static Stack<ulong>? _workerStateStack;
 
-  [ThreadStatic]
-  private static List<int>? _workerTmpRange;
-
   /// <summary>
   /// Gets whether a parallel pawn tick phase is currently executing.
   /// </summary>
@@ -88,13 +85,6 @@ public static class ParallelTickContext {
   /// </summary>
   public static Stack<ulong> WorkerStateStack =>
     _workerStateStack ??= new Stack<ulong>(8);
-
-  /// <summary>
-  /// Gets this worker thread's scratch list for
-  /// <c>Rand.TryRangeInclusiveWhere</c>, allocating lazily once per thread.
-  /// </summary>
-  public static List<int> WorkerTmpRange =>
-    _workerTmpRange ??= new List<int>(64);
 
   /// <summary>Gets the thread-local RNG state packed into 64 bits.</summary>
   public static ulong WorkerStateCompressed {
@@ -188,7 +178,6 @@ public static class ParallelTickContext {
       _workerDepth--;
       if (_workerDepth == 0) {
         _workerStateStack?.Clear();
-        _workerTmpRange?.Clear();
       }
     }
   }

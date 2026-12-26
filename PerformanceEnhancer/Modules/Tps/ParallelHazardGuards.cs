@@ -166,6 +166,32 @@ internal static partial class ParallelHazardGuards {
       prefix: prefix, finalizer: finalizer);
   }
 
+  private static int PatchSimulationLock(
+    Harmony harmony,
+    Type target,
+    string name,
+    Type[]? args) {
+    return PatchGuardByName(
+      harmony,
+      target,
+      name,
+      args,
+      nameof(EnterSimulationLock),
+      nameof(ExitSimulationLock));
+  }
+
+  private static int PatchSimulationLockOverloads(
+    Harmony harmony,
+    Type target,
+    string name) {
+    return PatchAllOverloads(
+      harmony,
+      target,
+      name,
+      nameof(EnterSimulationLock),
+      nameof(ExitSimulationLock));
+  }
+
   private static int PatchWrappedSimulationLock(
     Harmony harmony,
     Type target,
@@ -178,6 +204,25 @@ internal static partial class ParallelHazardGuards {
       args,
       typeof(ParallelHazardGuards),
       prefix: nameof(EnterSimulationLock),
+      finalizer: nameof(ExitSimulationLock),
+      prefixPriority: Priority.First,
+      finalizerPriority: Priority.Last);
+  }
+
+  private static int PatchWrappedSimulationLockWithPostfix(
+    Harmony harmony,
+    Type target,
+    string name,
+    Type[] args,
+    string postfix) {
+    return HarmonyPatchHelper.PatchOptional(
+      harmony,
+      target,
+      name,
+      args,
+      typeof(ParallelHazardGuards),
+      prefix: nameof(EnterSimulationLock),
+      postfix: postfix,
       finalizer: nameof(ExitSimulationLock),
       prefixPriority: Priority.First,
       finalizerPriority: Priority.Last);
@@ -196,6 +241,17 @@ internal static partial class ParallelHazardGuards {
       finalizer: nameof(ExitSimulationLock),
       prefixPriority: Priority.First,
       finalizerPriority: Priority.Last);
+  }
+
+  private static int PatchMethodsWrappedSimulationLock(
+    Harmony harmony,
+    Type target,
+    params ReadOnlySpan<string> methodNames) {
+    int count = 0;
+    for (int i = 0; i < methodNames.Length; i++) {
+      count += PatchAllWrappedSimulationLock(harmony, target, methodNames[i]);
+    }
+    return count;
   }
 
   // ---- Exception-safe lock/unlock handler pairs ----

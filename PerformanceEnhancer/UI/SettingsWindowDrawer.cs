@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using PerformanceEnhancer.Compat;
 using PerformanceEnhancer.Core.Compat;
@@ -364,15 +365,18 @@ public sealed class SettingsWindowDrawer {
   private static string BuildSummary(
     OptimizationSettings settings,
     PatchModuleRegistry registry) {
+    CultureInfo inv = CultureInfo.InvariantCulture;
     var sb = new StringBuilder(512);
     sb.AppendLine("PerformanceEnhancer Compatibility Summary");
     sb.AppendLine(
-      $"MissileGirl Active: {MissileGirlCompat.Current.IsInstalled}");
-    sb.AppendLine($"Pending Restart: {settings.HasPendingRestart()}");
+      inv, $"MissileGirl Active: {MissileGirlCompat.Current.IsInstalled}");
+    sb.AppendLine(inv, $"Pending Restart: {settings.HasPendingRestart()}");
     sb.AppendLine(
+      inv,
       $"Parallel Pawn Tick Cores: {settings.ParallelPawnTickCores} / " +
       $"{SettingsDefaults.MaxParallelPawnTickCores}");
     sb.AppendLine(
+      inv,
       $"Parallel Stats: lastWorkers={ParallelTickContext.LastWorkerCount}," +
       $" lastPawns={ParallelTickContext.LastBatchPawnCount}, " +
       $"batches={ParallelTickContext.TotalBatches}, " +
@@ -381,6 +385,7 @@ public sealed class SettingsWindowDrawer {
       $"errors={ParallelTickContext.TotalErrors}");
     foreach (PatchApplyResult r in registry.SnapshotResults()) {
       sb.AppendLine(
+        inv,
         $"- {r.ModuleId} ({r.SettingKey}): {r.Decision.Status} " +
         $"[{r.PatchedCount}] {r.ErrorMessage ?? r.Decision.Reason}");
     }

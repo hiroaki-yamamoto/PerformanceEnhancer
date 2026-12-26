@@ -147,8 +147,8 @@ public sealed class DeepDrillFastPathModule : PatchModuleBase {
       return true;
     }
     int idx = map.cellIndices.CellToIndex(pos);
-    ConcurrentDictionary<int, bool> mapCache =
-      BaseResourceCache.GetOrCreateValue(map);
+    ConcurrentDictionary<int, bool> mapCache = BaseResourceCache.GetValue(
+      map, static _ => new ConcurrentDictionary<int, bool>(2, 16));
     if (!mapCache.TryGetValue(idx, out bool hasBase)) {
       hasBase = DeepDrillUtility.GetBaseResource(map, pos) != null;
       mapCache[idx] = hasBase;
@@ -168,7 +168,10 @@ public sealed class DeepDrillFastPathModule : PatchModuleBase {
 public sealed class HungryPawnTickCacheModule : PatchModuleBase {
   public const string ModuleId = "OPT-TPS-10c";
 
-  private readonly record struct TickState(bool ShouldStore, int Tick);
+  private readonly record struct TickState(
+    bool ShouldStore,
+    SnapshotSlot<Thing[]>? Slot,
+    int Tick);
 
   private static readonly ConditionalWeakTable<Map, SnapshotSlot<Thing[]>>
     BabyCache = new();
@@ -230,10 +233,9 @@ public sealed class HungryPawnTickCacheModule : PatchModuleBase {
     TryGetCached(BabyCache, pawn, ref __result, ref __state);
 
   private static void PostfixBaby(
-    Pawn pawn,
     ref IEnumerable<Thing>? __result,
     TickState __state) =>
-    StoreCached(BabyCache, pawn, ref __result, __state);
+    StoreCached(ref __result, __state);
 
   private static bool PrefixPatient(
     Pawn pawn,
@@ -242,10 +244,9 @@ public sealed class HungryPawnTickCacheModule : PatchModuleBase {
     TryGetCached(PatientCache, pawn, ref __result, ref __state);
 
   private static void PostfixPatient(
-    Pawn pawn,
     ref IEnumerable<Thing>? __result,
     TickState __state) =>
-    StoreCached(PatientCache, pawn, ref __result, __state);
+    StoreCached(ref __result, __state);
 
   private static bool TryGetCached(
     ConditionalWeakTable<Map, SnapshotSlot<Thing[]>> table,
@@ -265,21 +266,30 @@ public sealed class HungryPawnTickCacheModule : PatchModuleBase {
       ModuleDiagnostics.RecordHit(ModuleId);
       return false;
     }
-    state = new TickState(true, tick);
+    state = new TickState(true, slot, tick);
     ModuleDiagnostics.RecordMiss(ModuleId);
     return true;
   }
 
   private static void StoreCached(
-    ConditionalWeakTable<Map, SnapshotSlot<Thing[]>> table,
-    Pawn pawn,
     ref IEnumerable<Thing>? result,
     TickState state) {
-    if (!state.ShouldStore || pawn?.Map == null || result == null) {
+    if (!state.ShouldStore || state.Slot == null || result == null) {
       return;
     }
     Thing[] snap;
-    if (result is ICollection<Thing> collection && collection.Count == 0) {
+    if (result is IReadOnlyList<Thing> readOnlyList) {
+      int count = readOnlyList.Count;
+      if (count == 0) {
+        snap = Array.Empty<Thing>();
+      } else {
+        snap = new Thing[count];
+        for (int i = 0; i < count; i++) {
+          snap[i] = readOnlyList[i];
+        }
+      }
+    } else if (result is ICollection<Thing> collection &&
+        collection.Count == 0) {
       snap = Array.Empty<Thing>();
     } else {
       List<Thing> list = ThreadStaticLists<Thing>.Rent();
@@ -292,7 +302,7 @@ public sealed class HungryPawnTickCacheModule : PatchModuleBase {
         ThreadStaticLists<Thing>.Return(list);
       }
     }
-    table.GetOrCreateValue(pawn.Map).Set(state.Tick, snap);
+    state.Slot.Set(state.Tick, snap);
     result = snap;
   }
 }

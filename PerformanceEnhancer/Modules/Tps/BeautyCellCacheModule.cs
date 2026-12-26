@@ -27,6 +27,13 @@ public sealed class BeautyCellCacheModule : PatchModuleBase {
     int CellVersion,
     int GlobalVersion);
 
+  private readonly record struct DeSpawnState(
+    bool ShouldInvalidate,
+    Map? Map,
+    IntVec3 Position,
+    Rot4 Rotation,
+    IntVec2 Size);
+
   private static readonly ConditionalWeakTable<Map, StampedFloatGrid> Grids =
     new();
 
@@ -82,7 +89,8 @@ public sealed class BeautyCellCacheModule : PatchModuleBase {
     count += HarmonyPatchHelper.PatchRequired(
       harmony, typeof(Thing), nameof(Thing.DeSpawn),
       new[] { typeof(DestroyMode) }, patch,
-      prefix: nameof(OnThingDeSpawning));
+      prefix: nameof(PrefixThingDeSpawn),
+      finalizer: nameof(FinalizerThingDeSpawn));
     count += HarmonyPatchHelper.PatchRequired(
       harmony, typeof(TerrainGrid), "DoTerrainChangedEffects",
       new[] {
@@ -200,25 +208,24 @@ public sealed class BeautyCellCacheModule : PatchModuleBase {
     return false;
   }
 
-  private static void InvalidateThingCells(Thing thing, Map? map) {
-    if (!_active || map == null || thing?.def == null) {
+  private static void InvalidateThingCells(
+    Map? map,
+    IntVec3 position,
+    Rot4 rotation,
+    IntVec2 size) {
+    if (!_active || map == null) {
       return;
     }
     if (!Grids.TryGetValue(map, out StampedFloatGrid? grid)) {
       return;
     }
-    if (!BeautyUtility.BeautyRelevant(thing.def.category)) {
-      return;
-    }
-    IntVec2 size = thing.def.size;
     if (size.x <= 1 && size.z <= 1) {
-      IntVec3 pos = thing.Position;
-      if (pos.InBounds(map)) {
-        grid.InvalidateCell(map.cellIndices.CellToIndex(pos));
+      if (position.InBounds(map)) {
+        grid.InvalidateCell(map.cellIndices.CellToIndex(position));
       }
       return;
     }
-    CellRect rect = GenAdj.OccupiedRect(thing.Position, thing.Rotation, size);
+    CellRect rect = GenAdj.OccupiedRect(position, rotation, size);
     foreach (IntVec3 cell in rect) {
       if (cell.InBounds(map)) {
         grid.InvalidateCell(map.cellIndices.CellToIndex(cell));
@@ -236,11 +243,41 @@ public sealed class BeautyCellCacheModule : PatchModuleBase {
     }
   }
 
-  private static void OnThingSpawned(Thing __instance, Map map) =>
-    InvalidateThingCells(__instance, map);
+  private static void OnThingSpawned(Thing __instance, Map map) {
+    if (!_active || __instance?.def == null ||
+        !BeautyUtility.BeautyRelevant(__instance.def.category)) {
+      return;
+    }
+    InvalidateThingCells(
+      map, __instance.Position, __instance.Rotation, __instance.def.size);
+  }
 
-  private static void OnThingDeSpawning(Thing __instance) =>
-    InvalidateThingCells(__instance, __instance.Map);
+  private static void PrefixThingDeSpawn(
+    Thing __instance,
+    out DeSpawnState __state) {
+    if (!_active || __instance?.def == null || __instance.Map == null ||
+        !BeautyUtility.BeautyRelevant(__instance.def.category)) {
+      __state = default;
+      return;
+    }
+    // Capture map/footprint before DeSpawn clears them, then invalidate in
+    // the finalizer after removal from ThingGrid so concurrent readers
+    // cannot observe the old thing under a post-invalidation stamp.
+    __state = new DeSpawnState(
+      true,
+      __instance.Map,
+      __instance.Position,
+      __instance.Rotation,
+      __instance.def.size);
+  }
+
+  private static void FinalizerThingDeSpawn(DeSpawnState __state) {
+    if (!__state.ShouldInvalidate) {
+      return;
+    }
+    InvalidateThingCells(
+      __state.Map, __state.Position, __state.Rotation, __state.Size);
+  }
 
   private static void OnTerrainChanged(TerrainGrid __instance, IntVec3 c) =>
     InvalidateCell(_terrainMapRef!(__instance), c);

@@ -45,13 +45,13 @@ public sealed class OptimizationSettings : ModSettings {
   public bool EnableXmlLoadCache = true;
 
   // P4: Experimental
-  public bool EnableParallelPawnTicks = false;
+  public bool EnableParallelPawnTicks;
   public int ParallelPawnTickCores =
     SettingsDefaults.DefaultParallelPawnTickCores;
 
   // Compatibility & Diagnostics
-  public bool PreferPeAlertThrottlingOverMg = false;
-  public bool EnableDebugDiagnostics = false;
+  public bool PreferPeAlertThrottlingOverMg;
+  public bool EnableDebugDiagnostics;
 
   private OptimizationSettings? _bootSnapshot;
 
@@ -234,6 +234,8 @@ public sealed class OptimizationSettings : ModSettings {
   }
 
   private OptimizationSettings CloneValues() {
-    return (OptimizationSettings)MemberwiseClone();
+    var clone = (OptimizationSettings)MemberwiseClone();
+    clone._bootSnapshot = null;
+    return clone;
   }
 }

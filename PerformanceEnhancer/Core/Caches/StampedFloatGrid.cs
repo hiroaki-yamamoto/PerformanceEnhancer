@@ -29,9 +29,7 @@ public sealed class StampedFloatGrid {
   /// </summary>
   /// <param name="cellCount">Total number of cells on the map.</param>
   public StampedFloatGrid(int cellCount) {
-    if (cellCount < 0) {
-      throw new ArgumentOutOfRangeException(nameof(cellCount));
-    }
+    ArgumentOutOfRangeException.ThrowIfNegative(cellCount);
     _cells = new CellSlot[cellCount];
     _writeStripes = new Lock[StripeCount];
     for (int i = 0; i < StripeCount; i++) {

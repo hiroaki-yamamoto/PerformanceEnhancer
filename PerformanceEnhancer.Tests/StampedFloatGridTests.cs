@@ -6,6 +6,8 @@ namespace PerformanceEnhancer.Tests;
 public sealed class StampedFloatGridTests {
   [Fact]
   public void HitInvalidationTtlAndStaleWriteRejectionWork() {
+    Assert.Throws<ArgumentOutOfRangeException>(() => new StampedFloatGrid(-1));
+
     var grid = new StampedFloatGrid(16);
     Assert.False(grid.TryGet(5, 100, 1024, out _));
 

@@ -50,8 +50,8 @@ public sealed class ZeroAllocRadialModule : PatchModuleBase {
   public const string ModuleId = "OPT-GC-02";
 
   /// <summary>
-  /// Value-type enumerator over cells inside a radial distance around
-  /// <paramref name="center"/>.
+  /// Value-type enumerator over cells inside a radial distance around a
+  /// center coordinate.
   /// </summary>
   public struct RadialCellsEnumerator {
     private readonly IntVec3 _center;

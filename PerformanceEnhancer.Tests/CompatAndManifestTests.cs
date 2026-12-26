@@ -88,6 +88,10 @@ public sealed class CompatAndManifestTests {
     List<int> list = ThreadStaticLists<int>.Rent();
     list.Add(1);
     list.Add(2);
+    List<int> nested = ThreadStaticLists<int>.Rent();
+    Assert.NotSame(list, nested);
+    nested.Add(99);
+    ThreadStaticLists<int>.Return(nested);
     ThreadStaticLists<int>.Return(list);
 
     List<int> reused = ThreadStaticLists<int>.Rent();

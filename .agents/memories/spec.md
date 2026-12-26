@@ -202,7 +202,7 @@ flowchart TD
 | `Core.Compat` | Immutable `CompatStatus`, `CompatDecision`, and `MissileGirlState` policy models. | None |
 | `Core.Pools` | `[ThreadStatic]` scratch lists and rotating cleared array slots. | None |
 | `Core.Lifecycle` | Atomic monotonic `GenerationCounter` stamps. | None |
-| `Core.Parallel` | `DeferredCommitQueue`, `WorkerSeedProvider`, `KeyedLockStripes`, `ParallelPawnDispatcher`, and `ParallelTickContext` for parallel tick barriers. | None |
+| `Core.Parallel` | `DeferredCommitQueue`, `WorkerSeedProvider`, `ParallelPawnDispatcher`, and `ParallelTickContext` for parallel tick barriers. | None |
 | `Core.Settings` | Centralized setting defaults, bounds, and TTL constants (`SettingsDefaults`). | None |
 | `Core.Utils` | Allocation-free bitwise `EnumFlagHelper`. | None |
 | `Core.Diagnostics` | Lightweight lock-free hit/miss counters (`ModuleDiagnostics`, inlined disabled fast path, off by default). | None |
@@ -331,9 +331,11 @@ otherwise, `Default` is `true` for low/medium-risk exact optimizations and
     bounded safety TTL (`SettingsDefaults.BeautyCacheMaxAgeTicks = 1024`).
   - Bypass the cache when `countedThings != null` and the cell contains a
     multi-tile thing so vanilla multi-tile deduplication remains exact.
-  - Invalidate affected cell(s) on beauty-relevant thing spawn/despawn,
-    terrain/roof/pollution changes, and slot-group changes (and `InvalidateAll`
-    on `TerrainGrid.ResetGrids`).
+  - Invalidate affected cell(s) on beauty-relevant thing spawn/despawn
+    (capturing map/footprint in a `Thing.DeSpawn` prefix and invalidating in
+    a finalizer after removal so concurrent readers cannot write back stale
+    values mid-despawn), terrain/roof/pollution changes, and slot-group
+    changes (and `InvalidateAll` on `TerrainGrid.ResetGrids`).
   - Leave `AverageBeautyPerceptible` and `FillBeautyRelevantCells` vanilla.
 - **Complexity**: $O(C_{rad} \cdot T_{cell}) \to O(C_{rad})$ on hit;
   $O(N_{cells})$ space.
@@ -464,8 +466,10 @@ otherwise, `Default` is `true` for low/medium-risk exact optimizations and
     (bypassing `thingIDNumber < 0`).
   - Invalidate only the affected map's cache on `HaulDestinationManager`,
     `ReservationManager`, and storage-relevant `Thing.DeSpawn` (skipping
-    motes, projectiles, filth, gas, ethereals, and pawns); invalidate all
-    tracked maps on `StorageSettings` changes.
+    motes, projectiles, filth, gas, ethereals, and pawns; capturing the map
+    in a prefix and invalidating in a finalizer after removal to prevent
+    stale concurrent misses); invalidate all tracked maps on
+    `StorageSettings` changes.
   - *Deferred follow-up*: Per-slot-group free-cell bitset and hooks on
     `TryFindBestBetterNonSlotGroupStorageFor`, `IsGoodStoreCell`, and
     `ListerHaulables.CellsCheckTick`.
@@ -589,13 +593,14 @@ otherwise, `Default` is `true` for low/medium-risk exact optimizations and
   - `OPT-TPS-10b`: Prefix on `CompDeepDrill::CanDrillNow` checking
     `powerComp.PowerOn` and caching immutable `DeepDrillUtility` base-resource
     presence per map cell in a `ConditionalWeakTable<Map,
-    ConcurrentDictionary<int, bool>>`.
+    ConcurrentDictionary<int, bool>>` (`concurrencyLevel: 2`, capacity `16`).
   - `OPT-TPS-10c`: Prefix/postfix on
     `WorkGiver_FeedBabyManually.PotentialWorkThingsGlobal` and
     `WorkGiver_FeedPatient.PotentialWorkThingsGlobal` caching per-map
-    per-tick `Thing[]` snapshots via `SnapshotSlot<Thing[]>` and
-    `ThreadStaticLists<Thing>`, carrying the prefix-captured tick into the
-    postfix via `TickState` for tick consistency.
+    per-tick `Thing[]` snapshots via `SnapshotSlot<Thing[]>`, carrying the
+    prefix-captured `SnapshotSlot<Thing[]>` and tick directly into the
+    postfix via `TickState`, and fast-pathing `IReadOnlyList<Thing>` results
+    before falling back to `ThreadStaticLists<Thing>`.
   - `OPT-TPS-10d`: Reserved settings toggle (0 patches; awaiting safe
     container holder-ownership hooks).
   - `OPT-TPS-10e`: Reserved settings toggle (0 patches; awaiting safe faction
@@ -645,8 +650,7 @@ otherwise, `Default` is `true` for low/medium-risk exact optimizations and
   `ParallelPawnTickModule`, `ParallelHazardGuards` (split into 5 partial
   files: Core/Lock Hierarchy, `RandAndDeferred`, `MapAndJobLocks`,
   `ScratchBuffers`, and `ForeignMods`), `ParallelPawnDispatcher`,
-  `ParallelTickContext`, `KeyedLockStripes`, `DeferredCommitQueue`, and
-  `WorkerSeedProvider`.
+  `ParallelTickContext`, `DeferredCommitQueue`, and `WorkerSeedProvider`.
 - **Baseline Issue**: Only 10 `Parallel.For`/`ForEach` sites exist in
   `Assembly-CSharp.dll`; pawn ticking is single-threaded.
 - **Specification**:
@@ -660,33 +664,47 @@ otherwise, `Default` is `true` for low/medium-risk exact optimizations and
     `DoTick()` calls across worker threads via `ParallelPawnDispatcher`
     (reusing cached `ParallelOptions` per core limit) and drain
     `DeferredCommitQueue` on the main thread after the barrier.
-  - Guard **54 audited RimWorld 1.7 hazard sites**
-    (`ParallelPawnTickModule.AuditedHazardSites`) using a strict 4-level
-    lock hierarchy (`JobStartLock` -> `PathFinderLock` -> `ThoughtStripes` ->
-    `MapMutationLock`) plus non-reentrant leaf locks, worker list snapshots,
-    and zero-overhead single-branch main-thread fast exits
+  - Guard **69 audited RimWorld 1.7 hazard sites**
+    (`ParallelPawnTickModule.AuditedHazardSites`) using a strict 2-level lock
+    hierarchy (reentrant `SimulationLock` unifying map, grid, lister,
+    reservation, job, thought, path, room, wealth, carry, tale, and Anomaly
+    discovery guards to eliminate AB-BA cycles, plus pure leaf locks
+    `JobPoolLock`, `TickListLock`, `MapDrawerLock`, `BattleLogLock`, and
+    `LoopGuardReportedLock`), `Priority.First`/`Priority.Last`-wrapped worker
+    list snapshots (`ThingGrid`, `ListerThings`, `ListerMergeables`,
+    `AttackTargetsCache`), depth-tracked `MapPawns`/`PawnsFinder`/`Room` read
+    snapshots, and zero-overhead single-branch main-thread fast exits
     (`ParallelTickContext.IsWorkerThread`).
   - Isolate `Rand` on worker threads via `ParallelTickContext` TLS state
-    (`MurmurHash.GetInt`, `NextWorkerIteration`, `WorkerStateStack`,
-    `WorkerTmpRange`) seeded deterministically per `(tick, thingIDNumber)` by
-    `WorkerSeedProvider.DeriveSeed`.
+    (`MurmurHash.GetInt`, `NextWorkerIteration`, `WorkerStateStack`) plus
+    re-entrancy-safe `ThreadStaticLists<int>` buffers for
+    `Rand.TryRangeInclusiveWhere`, seeded deterministically per
+    `(tick, thingIDNumber)` by `WorkerSeedProvider.DeriveSeed`.
   - Defer main-thread-only APIs (`SoundStarter`, `Messages`, `LetterStack`,
-    `WindowStack`, `Selector`, `MoteMaker` bubbles, `FleckManager`,
-    `BattleLog`, lazy symbol loads) onto `DeferredCommitQueue`, and guard
-    `JobDriver_Meditate.MeditationTick` against null worker sustainers.
-  - Transpile shared static and instance scratch collections
+    `WindowStack`, `Selector`, `LongEventHandler.ExecuteWhenFinished`,
+    `MoteMaker` bubbles, `FleckManager`, `BattleLog`, lazy symbol loads) onto
+    `DeferredCommitQueue`, and guard `JobDriver_Meditate.MeditationTick`
+    against null worker sustainers.
+  - Transpile 34 shared static and instance scratch collections
     (`Pawn_HealthTracker`, `HediffSet`, `ThoughtHandler`,
-    `SpouseRelationUtility`, `LovePartnerRelationUtility`,
-    `AttackTargetFinder`, `Verb`, `ShootLeanUtility`, `GenSight`,
-    `Pawn_MeleeVerbs`, `Building_Bed`, `TendUtility`, `Precept`) to
-    `[ThreadStatic]` worker buffers via an immutable
-    `FrozenDictionary<FieldInfo, MethodInfo>` map, clearing all worker
-    buffers in `ParallelHazardGuards.ClearWorkerBuffers()` after each pawn.
+    `Pawn_RelationsTracker`, `SpouseRelationUtility`,
+    `LovePartnerRelationUtility`, `AttackTargetFinder`, `Verb`,
+    `ShootLeanUtility`, `GenSight`, `Pawn_MeleeVerbs`, `Building_Bed`,
+    `TendUtility`, `AnomalyUtility`, `Precept`) to `[ThreadStatic]` worker
+    buffers via an immutable `FrozenDictionary<FieldInfo, MethodInfo>` map,
+    clearing all worker buffers in `ParallelHazardGuards.ClearWorkerBuffers()`
+    after each pawn.
+  - Transpile parallel-reachable `SimplePool<T>.Get`/`Return` call sites
+    (`Pawn_RelationsTracker` iterators, `PawnGenerator.RedressPawn`,
+    `Explosion`, `ListerBuildings.TrackingScope`) to a lock-free
+    `SafeSimplePool<T>` (`ConcurrentQueue<T>`) to avoid CoreCLR `__Canon`
+    generic Harmony detour collisions.
   - Install optional interoperability guards for third-party mods when
     present (`MissileGirl.Optimizations.GenTemperature_Patch`, VEF/MVCF
     target finders, `MVCF.Utilities.ManagedVerbUtility`,
-    `AutoTurrets.LoopGuard`, and
-    `FullyAutomaticOmniCrafter.PhantomWallSightHelper`).
+    `AutoTurrets.LoopGuard`,
+    `FullyAutomaticOmniCrafter.PhantomWallSightHelper`, and `PickUpAndHaul`
+    haul/unload drivers and work giver).
   - Expose atomic `MaxDegreeOfParallelism` / `SetMaxDegreeOfParallelism`
     clamped to `1..Environment.ProcessorCount` (updated live from the
     Experimental tab without restarting) and lock-free `ParallelTickContext`
@@ -695,16 +713,16 @@ otherwise, `Default` is `true` for low/medium-risk exact optimizations and
     Missile Girl `Soyuz` is active, and skip activation if incompatible
     parallel-tick mods (`rwmt.rimthreaded`, `overclock.performance`) are
     active.
-- **Thread Safety**: Strict lock hierarchy, `KeyedLockStripes` (64 stripes),
-  immutable `FrozenDictionary` scratch map, `[ThreadStatic]` RNG/scratch
-  buffers, lock-free `ConcurrentQueue<Action>` commit queue, and atomic
-  telemetry counters.
+- **Thread Safety**: Strict 2-level lock hierarchy (`SimulationLock` + pure
+  leaf locks), immutable `FrozenSet`/`FrozenDictionary` lookup tables,
+  `[ThreadStatic]` RNG/scratch buffers, lock-free `SafeSimplePool<T>` and
+  `ConcurrentQueue<Action>` commit queue, and atomic telemetry counters.
 - **Missile Girl**: Yields automatically when Missile Girl `Soyuz` is active;
   wraps `GenTemperature_Patch` when active without Soyuz.
 - **Verification**: Unit-tested concurrent commit draining, seed separation,
-  dispatcher barrier/fallback/error capture/core-limit switching, TLS RNG
-  isolation, and `KeyedLockStripes`; live colony soak testing recommended
-  for heavily modded setups.
+  dispatcher barrier/fallback/error capture/core-limit switching, and TLS RNG
+  isolation / nested worker depth; live colony soak testing recommended for
+  heavily modded setups.
 
 ## 6.2 FPS and Rendering Optimizations (`Assembly-CSharp.dll`)
 
@@ -791,10 +809,11 @@ otherwise, `Default` is `true` for low/medium-risk exact optimizations and
 - **Specification**:
   - Cache `ColoredText.Resolve` results in a thread-safe, array-backed
     intrusive `BoundedLruCache<string, string>` (capacity `2,048`, `Ordinal`
-    comparer, zero per-node heap allocations, single-probe lookups) while
-    guarding vanilla's static `StringBuilder`s with a `Lock` using
-    double-checked locking in the prefix and release in a Harmony finalizer;
-    clear the LRU on `ColoredText.ClearCache` and world/map reset.
+    comparer, zero per-node heap allocations, single-probe lookups and
+    single-probe warm-up inserts via `CollectionsMarshal`) while guarding
+    vanilla's static `StringBuilder`s with a `Lock` using double-checked
+    locking in the prefix and release in a Harmony finalizer; clear the LRU
+    on `ColoredText.ClearCache` and world/map reset.
   - Cache `GenTypes.TryGetMixedAssemblyGenericType` lookups per session in a
     bounded `BoundedLruCache<string, Type?>` (capacity `2,048`, `Ordinal`).
   - *Deferred follow-up*: `Rule_String..ctor`,
@@ -899,9 +918,9 @@ strictly follow RimWorld's native UI style:
 - Show a subtle native restart banner whenever a restart-required setting is
   changed from the value applied at boot.
 - Provide two native footer buttons: `Reset Defaults` and
-  `Copy Compatibility Summary` (including Missile Girl status, pending
-  restart flag, parallel core count and telemetry stats, and per-module
-  results).
+  `Copy Compatibility Summary` (formatted with `CultureInfo.InvariantCulture`
+  and including Missile Girl status, pending restart flag, parallel core count
+  and telemetry stats, and per-module results).
 
 ## 9.2 Complete Settings Schema
 
@@ -982,18 +1001,17 @@ components without RimWorld runtime dependencies:
 - `ZeroAllocHelpers.TryRandomByWeight` determinism, single-positive RNG
   parity, boundary selection, and `RadialOffsetEnumerator` order
   (`OPT-GC-01`, `OPT-GC-02`).
-- Array-backed bounded LRU determinism, capacity-1, dynamic growth, clear
-  recovery, and thread safety (`OPT-GC-03`).
+- Array-backed bounded LRU determinism, capacity-1, warm-up update, dynamic
+  growth, clear recovery, argument validation, and thread safety (`OPT-GC-03`).
 - `XmlCacheManifest` deterministic hashing (stack and pooled buffers),
   atomic file replacement, and `XmlManifestScanner` change detection
   (`OPT-GC-04`).
 - `DeferredCommitQueue` concurrency/error handling, `WorkerSeedProvider`
   determinism, `ParallelPawnDispatcher` parallel execution/single-core
-  fallback/error capture/core-limit switching, `ParallelTickContext` TLS RNG
-  isolation and `NextWorkerIteration`, and `KeyedLockStripes` stripe mapping
-  (`OPT-TPS-12`).
+  fallback/error capture/core-limit switching, and `ParallelTickContext` TLS
+  RNG isolation, `NextWorkerIteration`, and nested worker depth (`OPT-TPS-12`).
 - `MissileGirlState` policy matrix, `SettingsDefaults` clamping, and
-  `ThreadStaticLists<T>` reuse.
+  `ThreadStaticLists<T>` reuse and nested re-entrancy.
 
 ## 11.2 In-Game Verification & Benchmarks
 
@@ -1030,7 +1048,7 @@ Aligned with the priorities in [[optimize_points]]:
 | P1 (High TPS & FPS) | `TPS-07`, `TPS-08`, `TPS-09a..b`, `FPS-01`, `FPS-02`, `FPS-03` | Stat/temp/region/path caches, section unbox/edge-shadow pooling, draw audit | Active (`FPS-03` audited; additional section layers deferred) |
 | P2 (Steady Wins) | `TPS-10a..f`, `TPS-11`, `GC-01`, `GC-02`, `GC-03` | Early exits, hungry-pawn tick cache, global alert throttling, core helpers, `ColoredText`/`GenTypes` cache | Active (`10d`/`10e` reserved, `10f` audited, `GC-01`/`GC-02` core helpers ready) |
 | P3 (Startup) | `GC-04` | Deterministic SHA-256 XML manifest cache w/ Gagarin yield | Manifest active; binary Def payload reload deferred |
-| P4 (Experimental) | `TPS-12` | Opt-in parallel `TickList.Tick` pawn dispatch (`ParallelPawnDispatcher`, `ParallelTickContext`, `DeferredCommitQueue`, `WorkerSeedProvider`, `KeyedLockStripes`) w/ 54 hazard guards, TLS `Rand`, and foreign-mod guards | Implemented & active when opted in (default OFF) |
+| P4 (Experimental) | `TPS-12` | Opt-in parallel `TickList.Tick` pawn dispatch (`ParallelPawnDispatcher`, `ParallelTickContext`, `DeferredCommitQueue`, `WorkerSeedProvider`) w/ 69 audited hazard sites, 2-level lock hierarchy, TLS `Rand`, `SafeSimplePool<T>`, and foreign-mod guards | Implemented & active when opted in (default OFF) |
 
 # 13. Sources and References
 

@@ -10,10 +10,10 @@ using Verse;
 namespace PerformanceEnhancer.Modules.Tps;
 
 /// <summary>
-/// OPT-TPS-03a: Replaces
-/// <see cref="SituationalThoughtHandler.AppendMoodThoughts"/> by def
-/// with a direct indexed loop over <c>cachedThoughts</c> to avoid enumerator
-/// overhead when appending active mood thoughts.
+/// OPT-TPS-03a: Replaces <c>SituationalThoughtHandler.AppendMoodThoughts</c>
+/// (by <see cref="ThoughtDef"/>) with a direct indexed loop over
+/// <c>cachedThoughts</c> to avoid enumerator overhead when appending active
+/// mood thoughts.
 /// </summary>
 public sealed class ThoughtIndexModule : PatchModuleBase {
   public const string ModuleId = "OPT-TPS-03a";

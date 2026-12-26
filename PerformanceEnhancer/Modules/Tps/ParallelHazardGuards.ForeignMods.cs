@@ -77,12 +77,12 @@ internal static partial class ParallelHazardGuards {
       typeof(JobDriver_Wait),
       "CheckForAutoAttack");
     if (mvcf != null) {
-      count += PatchAllWrappedSimulationLock(
-        harmony, mvcf, "BestAttackTarget");
-      count += PatchAllWrappedSimulationLock(
-        harmony, mvcf, "BestAttackTarget_Replacement");
-      count += PatchAllWrappedSimulationLock(
-        harmony, mvcf, "BestShootTargetFromCurrentPosition_Replacement");
+      count += PatchMethodsWrappedSimulationLock(
+        harmony,
+        mvcf,
+        "BestAttackTarget",
+        "BestAttackTarget_Replacement",
+        "BestShootTargetFromCurrentPosition_Replacement");
     }
     return count;
   }
@@ -193,12 +193,9 @@ internal static partial class ParallelHazardGuards {
       return 0;
     }
     int count = 0;
-    count += PatchAllOverloads(
-      harmony, helper, "CanSeeThrough",
-      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
-    count += PatchAllOverloads(
-      harmony, helper, "TryFindShootLineThrough",
-      nameof(EnterSimulationLock), nameof(ExitSimulationLock));
+    count += PatchSimulationLockOverloads(harmony, helper, "CanSeeThrough");
+    count += PatchSimulationLockOverloads(
+      harmony, helper, "TryFindShootLineThrough");
     return count;
   }
 
@@ -221,14 +218,13 @@ internal static partial class ParallelHazardGuards {
     Type? haulGiver = AccessTools.TypeByName(
       "PickUpAndHaul.WorkGiver_HaulToInventory");
     if (haulGiver != null) {
-      count += PatchAllWrappedSimulationLock(
-        harmony, haulGiver, "JobOnThing");
-      count += PatchAllWrappedSimulationLock(
-        harmony, haulGiver, "PotentialWorkThingsGlobal");
-      count += PatchAllWrappedSimulationLock(
-        harmony, haulGiver, "TryFindBestBetterStorageFor");
-      count += PatchAllWrappedSimulationLock(
-        harmony, haulGiver, "TryFindBestBetterStoreCellFor");
+      count += PatchMethodsWrappedSimulationLock(
+        harmony,
+        haulGiver,
+        "JobOnThing",
+        "PotentialWorkThingsGlobal",
+        "TryFindBestBetterStorageFor",
+        "TryFindBestBetterStoreCellFor");
     }
 
     // JobDriver_UnloadYourHauledInventory mutates static staleThings and

@@ -77,6 +77,28 @@ public sealed class SnapshotAndLruTests {
   }
 
   [Fact]
+  public void BoundedLruUpdatesExistingKeyBeforeCapacityAndValidatesArgs() {
+    Assert.Throws<ArgumentOutOfRangeException>(
+      () => new BoundedLruCache<int, int>(0));
+
+    var cache = new BoundedLruCache<string, int>(3);
+    cache.Set("a", 1);
+    cache.Set("b", 2);
+    cache.Set("a", 10); // update while Count < Capacity promotes "a"
+    Assert.Equal(2, cache.Count);
+
+    cache.Set("c", 3);
+    cache.Set("d", 4); // evicts LRU ("b"), keeping "a", "c", "d"
+    Assert.False(cache.TryGet("b", out _));
+    Assert.True(cache.TryGet("a", out int va));
+    Assert.Equal(10, va);
+    Assert.True(cache.TryGet("c", out int vc));
+    Assert.Equal(3, vc);
+    Assert.True(cache.TryGet("d", out int vd));
+    Assert.Equal(4, vd);
+  }
+
+  [Fact]
   public void BoundedLruIsThreadSafe() {
     var cache = new BoundedLruCache<int, int>(64);
     Parallel.For(0, 8, worker => {

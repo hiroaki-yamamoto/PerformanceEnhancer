@@ -132,8 +132,8 @@ public sealed class RegionUpdateSkipModule : PatchModuleBase {
 
 /// <summary>
 /// OPT-TPS-09b: Replaces the per-call <c>new PathRequest[1]</c> allocation in
-/// synchronous <see cref="PathFinder.FindPathNow"/> with a thread-local
-/// pooled array cleared immediately after the call completes.
+/// synchronous <c>PathFinder.FindPathNow</c> (6-parameter overload) with a
+/// thread-local pooled array cleared immediately after the call completes.
 /// </summary>
 public sealed class PathFinderPoolingModule : PatchModuleBase {
   public const string ModuleId = "OPT-TPS-09b";

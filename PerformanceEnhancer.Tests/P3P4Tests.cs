@@ -194,14 +194,22 @@ public sealed class P3P4Tests {
   }
 
   [Fact]
-  public void KeyedLockStripesMapsSameInstanceToSameStripe() {
-    var stripes = new KeyedLockStripes(12);
-    Assert.Equal(16, stripes.Count);
+  public void ParallelTickContextHandlesNestedWorkerDepth() {
+    Assert.False(ParallelTickContext.IsWorkerThread);
+    ParallelTickContext.EnterWorker(batchId: 101, tick: 20, entityId: 1);
+    int outerSeed = ParallelTickContext.WorkerSeed;
+    ParallelTickContext.WorkerIterations = 3;
 
-    object a = new();
-    Lock first = stripes.GetLock(a);
-    Lock second = stripes.GetLock(a);
-    Assert.True(EqualityComparer<Lock>.Default.Equals(first, second));
+    ParallelTickContext.EnterWorker(batchId: 101, tick: 20, entityId: 2);
+    Assert.True(ParallelTickContext.IsWorkerThread);
+    Assert.Equal(outerSeed, ParallelTickContext.WorkerSeed);
+    Assert.Equal(3, ParallelTickContext.WorkerIterations);
+
+    ParallelTickContext.ExitWorker();
+    Assert.True(ParallelTickContext.IsWorkerThread);
+
+    ParallelTickContext.ExitWorker();
+    Assert.False(ParallelTickContext.IsWorkerThread);
   }
 
   [Fact]

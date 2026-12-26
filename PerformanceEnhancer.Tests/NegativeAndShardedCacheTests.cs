@@ -6,6 +6,11 @@ namespace PerformanceEnhancer.Tests;
 public sealed class NegativeAndShardedCacheTests {
   [Fact]
   public void NegativeCacheRespectsVersionTtlAndCapacity() {
+    Assert.Throws<ArgumentOutOfRangeException>(
+      () => new VersionedNegativeCache(8));
+    Assert.Throws<ArgumentOutOfRangeException>(
+      () => new ShardedVersionedCache<int, int>(4, 2));
+
     var cache = new VersionedNegativeCache(32);
     int v1 = cache.CurrentVersion;
     cache.MarkInvalid(10, 1, v1, 100);
