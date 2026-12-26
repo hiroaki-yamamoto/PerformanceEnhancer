@@ -1,0 +1,69 @@
+using System;
+
+namespace PerformanceEnhancer.Core.Caches;
+
+/// <summary>
+/// Compact value-type key that uniquely identifies either a Thing (by its
+/// numeric ID) or a map cell (by its linear cell index) with zero boxing.
+/// </summary>
+public readonly struct TargetKey : IEquatable<TargetKey> {
+  private const ulong ThingFlag = 1UL << 32;
+
+  private readonly ulong _packed;
+
+  private TargetKey(ulong packed) {
+    _packed = packed;
+  }
+
+  /// <summary>
+  /// Gets whether this key represents a Thing rather than a cell index.
+  /// </summary>
+  public bool IsThing => (_packed & ThingFlag) != 0;
+
+  /// <summary>
+  /// Gets the raw Thing ID or linear cell index stored in this key.
+  /// </summary>
+  public int RawId => unchecked((int)(_packed & 0xFFFFFFFFUL));
+
+  /// <summary>
+  /// Creates a key for a Thing using its unique numeric identifier.
+  /// </summary>
+  /// <param name="thingId">The Thing's <c>thingIDNumber</c>.</param>
+  /// <returns>A packed <see cref="TargetKey"/> for the Thing.</returns>
+  public static TargetKey ForThing(int thingId) {
+    return new TargetKey(ThingFlag | (uint)thingId);
+  }
+
+  /// <summary>
+  /// Creates a key for a map cell using its linear cell index.
+  /// </summary>
+  /// <param name="cellIndex">Linear grid index of the cell.</param>
+  /// <returns>A packed <see cref="TargetKey"/> for the cell.</returns>
+  public static TargetKey ForCell(int cellIndex) {
+    return new TargetKey((uint)cellIndex);
+  }
+
+  /// <summary>
+  /// Compares this key to another for exact equality.
+  /// </summary>
+  /// <param name="other">Other key to compare.</param>
+  /// <returns><c>true</c> if both kind and ID match.</returns>
+  public bool Equals(TargetKey other) => _packed == other._packed;
+
+  /// <inheritdoc />
+  public override bool Equals(object? obj) =>
+    obj is TargetKey other && Equals(other);
+
+  /// <inheritdoc />
+  public override int GetHashCode() {
+    return HashCode.Combine(_packed);
+  }
+
+  /// <summary>Equality operator.</summary>
+  public static bool operator ==(TargetKey left, TargetKey right) =>
+    left._packed == right._packed;
+
+  /// <summary>Inequality operator.</summary>
+  public static bool operator !=(TargetKey left, TargetKey right) =>
+    left._packed != right._packed;
+}

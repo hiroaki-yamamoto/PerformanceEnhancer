@@ -1,0 +1,88 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LanguageData>
+  <PE_ModName>Performance Enhancer</PE_ModName>
+  <PE_Tab_Tps>TPS</PE_Tab_Tps>
+  <PE_Tab_FpsGc>FPS / GC</PE_Tab_FpsGc>
+  <PE_Tab_Compat>互換性</PE_Tab_Compat>
+  <PE_Tab_Experimental>実験的機能</PE_Tab_Experimental>
+
+  <PE_RestartBanner>変更した設定を反映するには再起動が必要です。</PE_RestartBanner>
+  <PE_ResetDefaults>初期値に戻す</PE_ResetDefaults>
+  <PE_CopySummary>互換性サマリーをコピー</PE_CopySummary>
+  <PE_SummaryCopied>互換性サマリーをクリップボードにコピーしました。</PE_SummaryCopied>
+
+  <PE_Status_Active>有効</PE_Status_Active>
+  <PE_Status_Superseded>置換済み (MG側を無効化推奨)</PE_Status_Superseded>
+  <PE_Status_Yielded>Missile Girlに委譲中</PE_Status_Yielded>
+  <PE_Status_Disabled>無効</PE_Status_Disabled>
+  <PE_Status_Failed>適用失敗</PE_Status_Failed>
+  <PE_Status_NotYetImplemented>計画中 (未実装)</PE_Status_NotYetImplemented>
+
+  <PE_MgDetected>Missile Girl (vr.missilegirl) を検出しました。</PE_MgDetected>
+  <PE_MgNotDetected>Missile Girl は有効ではありません。</PE_MgNotDetected>
+  <PE_DiagnosticsHeader>診断・モジュール状態</PE_DiagnosticsHeader>
+  <PE_EnableDebugDiagnostics>デバッグ用ヒット/ミス計測を有効化</PE_EnableDebugDiagnostics>
+  <PE_EnableDebugDiagnostics_Tip>軽量なロックフリーのヒット/ミスカウンターを記録します。有効時はわずかに負荷が増えます。</PE_EnableDebugDiagnostics_Tip>
+  <PE_PreferPeAlertThrottlingOverMg>Missile Girl ProtonよりPEのアラート間引きを優先</PE_PreferPeAlertThrottlingOverMg>
+  <PE_PreferPeAlertThrottlingOverMg_Tip>有効にするとProtonよりPE側のアラート間引きを優先します。重複処理を避けるためMG側のProtonを無効化してください。</PE_PreferPeAlertThrottlingOverMg_Tip>
+
+  <PE_EnableReservationIndex>OPT-TPS-01: 予約検索のインデックス化</PE_EnableReservationIndex>
+  <PE_EnableReservationIndex_Tip>予約をThing IDまたはセルインデックスで索引化し、バニラ互換を保ったままO(1)ロックフリー検索を行います。</PE_EnableReservationIndex_Tip>
+  <PE_EnableBeautyCellCache>OPT-TPS-02: セル単位の美観キャッシュ</PE_EnableBeautyCellCache>
+  <PE_EnableBeautyCellCache_Tip>もの・地形・屋根・汚染・スロットグループ変更で無効化する正確な美観キャッシュです。Missile Girlのサンプリング縮小を置き換えます。</PE_EnableBeautyCellCache_Tip>
+  <PE_EnableThoughtCache>OPT-TPS-03a: 状況心情のインデックス化</PE_EnableThoughtCache>
+  <PE_EnableThoughtCache_Tip>状況心情・社会心情の更新時の線形走査を削減します。</PE_EnableThoughtCache_Tip>
+  <PE_EnableColonyAggregateCache>OPT-TPS-03b: コロニー集計キャッシュ</PE_EnableColonyAggregateCache>
+  <PE_EnableColonyAggregateCache_Tip>子供や奴隷に関するコロニー集計を不変スナップショットでキャッシュします。</PE_EnableColonyAggregateCache_Tip>
+  <PE_EnableStyleDominanceCache>OPT-TPS-03c: スタイル優勢度キャッシュ</PE_EnableStyleDominanceCache>
+  <PE_EnableStyleDominanceCache_Tip>イデオロギーの部屋走査中に床TerrainDefごとのスタイル優勢度をメモ化します。</PE_EnableStyleDominanceCache_Tip>
+  <PE_EnableWorldPawnIndex>OPT-TPS-04: WorldPawnクエスト予約索引</PE_EnableWorldPawnIndex>
+  <PE_EnableWorldPawnIndex_Tip>クエスト予約・貸出ポーンを不変スナップショットで索引化し、Soyuzヒューリスティックを置き換えます。</PE_EnableWorldPawnIndex_Tip>
+  <PE_EnableWorkSearchReorder>OPT-TPS-05: 作業探索の順序最適化・プール化</PE_EnableWorkSearchReorder>
+  <PE_EnableWorkSearchReorder_Tip>作業探索時のアロケーションと不要な到達判定を削減します。</PE_EnableWorkSearchReorder_Tip>
+  <PE_EnableHaulStorageCache>OPT-TPS-06: 運搬先の負キャッシュ</PE_EnableHaulStorageCache>
+  <PE_EnableHaulStorageCache_Tip>保管先が見つからないアイテムを状態変更まで即座にスキップします。</PE_EnableHaulStorageCache_Tip>
+
+  <PE_EnableStatCache>OPT-TPS-07: ステータス計算キャッシュ</PE_EnableStatCache>
+  <PE_EnableStatCache_Tip>単一プローブのシャード化されたステータスキャッシュです。</PE_EnableStatCache_Tip>
+  <PE_EnableComfortTempCache>OPT-TPS-08: 適温範囲キャッシュ</PE_EnableComfortTempCache>
+  <PE_EnableComfortTempCache_Tip>LINQやデリゲート割り当てなしでFloatRangeをキャッシュします。</PE_EnableComfortTempCache_Tip>
+  <PE_EnableRegionUpdateSkip>OPT-TPS-09a: リージョン更新スキップ</PE_EnableRegionUpdateSkip>
+  <PE_EnableRegionUpdateSkip_Tip>同一リージョンに留まるポーンの登録解除・再登録を省略します。</PE_EnableRegionUpdateSkip_Tip>
+  <PE_EnablePathFinderPooling>OPT-TPS-09b: PathFinder要求のプール化</PE_EnablePathFinderPooling>
+  <PE_EnablePathFinderPooling_Tip>同期経路探索で単一要素のPathRequest配列をプールします。</PE_EnablePathFinderPooling_Tip>
+  <PE_EnableRepairableEarlyExit>OPT-TPS-10a: 修理対象判定の早期リターン</PE_EnableRepairableEarlyExit>
+  <PE_EnableRepairableEarlyExit_Tip>リスト参照前にrepairable/useHitPointsを確認します。</PE_EnableRepairableEarlyExit_Tip>
+  <PE_EnableDeepDrillFastPath>OPT-TPS-10b: 深層ドリル高速判定</PE_EnableDeepDrillFastPath>
+  <PE_EnableDeepDrillFastPath_Tip>CanDrillNow内のバイオーム岩盤判定をキャッシュします。</PE_EnableDeepDrillFastPath_Tip>
+  <PE_EnableHungryPawnTickCache>OPT-TPS-10c: 空腹ポーンのTickキャッシュ</PE_EnableHungryPawnTickCache>
+  <PE_EnableHungryPawnTickCache_Tip>マップごとに1 Tick 1回だけ空腹の乳児・患者リストを構築します。</PE_EnableHungryPawnTickCache_Tip>
+  <PE_EnableContainerPawnCache>OPT-TPS-10d: コンテナ内ポーンキャッシュ</PE_EnableContainerPawnCache>
+  <PE_EnableContainerPawnCache_Tip>コンテナ内ポーンのリストを所有変更までキャッシュします。</PE_EnableContainerPawnCache_Tip>
+  <PE_EnableFactionPawnTypeCache>OPT-TPS-10e: 派閥ポーン種別キャッシュ</PE_EnableFactionPawnTypeCache>
+  <PE_EnableFactionPawnTypeCache_Tip>派閥ごとに動物・メカのサブリストを保持します。</PE_EnableFactionPawnTypeCache_Tip>
+  <PE_EnableHotPathDiagnosticGuards>OPT-TPS-10f: ホットパス診断ガード</PE_EnableHotPathDiagnosticGuards>
+  <PE_EnableHotPathDiagnosticGuards_Tip>TickList・TickManager・WealthWatcher内の文字列生成を抑制します。</PE_EnableHotPathDiagnosticGuards_Tip>
+  <PE_EnableAlertThrottling>OPT-TPS-11: アラート更新の間引き</PE_EnableAlertThrottling>
+  <PE_EnableAlertThrottling_Tip>設定されたTick間隔でアラート再評価を分散実行します。</PE_EnableAlertThrottling_Tip>
+  <PE_AlertUpdateIntervalTicks>アラート更新間隔 (Tick): {0}</PE_AlertUpdateIntervalTicks>
+
+  <PE_EnableSectionLayerUnbox>OPT-FPS-01: セクションレイヤーのボックス化除去</PE_EnableSectionLayerUnbox>
+  <PE_EnableSectionLayerUnbox_Tip>地形・下部構造レイヤーのenumフラグ判定をビット演算へ置き換えます。</PE_EnableSectionLayerUnbox_Tip>
+  <PE_EnableSectionLayerPooling>OPT-FPS-02: セクションレイヤー配列プール</PE_EnableSectionLayerPooling>
+  <PE_EnableSectionLayerPooling_Tip>影・地形・照明再構築時の一時配列を再利用します。</PE_EnableSectionLayerPooling_Tip>
+  <PE_EnableDrawStringGuards>OPT-FPS-03: 動的描画の文字列ガード</PE_EnableDrawStringGuards>
+  <PE_EnableDrawStringGuards_Tip>DynamicDrawManagerとPawnRenderTreeの診断文字列生成を抑制します。</PE_EnableDrawStringGuards_Tip>
+  <PE_EnableZeroAllocCollectionHelpers>OPT-GC-01: ゼロアロケーションコレクション補助</PE_EnableZeroAllocCollectionHelpers>
+  <PE_EnableZeroAllocCollectionHelpers_Tip>ThingOwnerとGenCollectionのボックス化とLINQ負荷を削減します。</PE_EnableZeroAllocCollectionHelpers_Tip>
+  <PE_EnableZeroAllocRadial>OPT-GC-02: ゼロアロケーション放射走査</PE_EnableZeroAllocRadial>
+  <PE_EnableZeroAllocRadial_Tip>イテレータの代わりにスタック上のstruct列挙子を使用します。</PE_EnableZeroAllocRadial_Tip>
+  <PE_EnableTextAndGrammarCache>OPT-GC-03: 文法・リッチテキストキャッシュ</PE_EnableTextAndGrammarCache>
+  <PE_EnableTextAndGrammarCache_Tip>ColoredText解決とジェネリック型検索をキャッシュします。</PE_EnableTextAndGrammarCache_Tip>
+  <PE_EnableXmlLoadCache>OPT-GC-04: XML読み込みキャッシュ</PE_EnableXmlLoadCache>
+  <PE_EnableXmlLoadCache_Tip>コンテンツハッシュで検証されたXMLキャッシュを使用します。Gagarin稼働時は自動委譲します。</PE_EnableXmlLoadCache_Tip>
+
+  <PE_ExperimentalWarning>警告: 実験的機能は非決定性や他MODとの競合を引き起こす可能性があります。リスクを理解しセーブをバックアップしたうえで使用してください。</PE_ExperimentalWarning>
+  <PE_EnableParallelPawnTicks>OPT-TPS-12: 実験的ポーン並列Tick</PE_EnableParallelPawnTicks>
+  <PE_EnableParallelPawnTicks_Tip>既定では無効です。本番コロニーでの有効化前に十分なハザード分離が必要です。</PE_EnableParallelPawnTicks_Tip>
+</LanguageData>

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ModMetaData>
+  <name>Performance Enhancer</name>
+  <author>PerformanceEnhancer Contributors</author>
+  <packageId>performanceenhancer.rimworld</packageId>
+  <supportedVersions>
+    <li>1.7</li>
+  </supportedVersions>
+  <description>Thread-safe, exact performance optimizations for RimWorld 1.7 targeting TPS, FPS, GC pressure, and startup time. Every optimization is independently toggleable in Mod Settings and designed to coexist cleanly with Missile Girl.</description>
+  <modDependencies>
+    <li>
+      <packageId>brrainz.harmony</packageId>
+      <displayName>Harmony</displayName>
+      <steamWorkshopUrl>steam://url/CommunityFilePage/2009463077</steamWorkshopUrl>
+    </li>
+  </modDependencies>
+  <loadAfter>
+    <li>brrainz.harmony</li>
+    <li>vr.missilegirl</li>
+  </loadAfter>
+</ModMetaData>

@@ -1,0 +1,245 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Defs>
+  <PerformanceEnhancer.Defs.OptimizationModuleDef>
+    <defName>PE_OPT_TPS_01</defName>
+    <label>Reservation Lookup Indexing</label>
+    <moduleId>OPT-TPS-01</moduleId>
+    <settingKey>EnableReservationIndex</settingKey>
+    <group>TPS</group>
+    <requiresRestart>true</requiresRestart>
+  </PerformanceEnhancer.Defs.OptimizationModuleDef>
+
+  <PerformanceEnhancer.Defs.OptimizationModuleDef>
+    <defName>PE_OPT_TPS_02</defName>
+    <label>Per-Cell Beauty Caching</label>
+    <moduleId>OPT-TPS-02</moduleId>
+    <settingKey>EnableBeautyCellCache</settingKey>
+    <group>TPS</group>
+    <requiresRestart>true</requiresRestart>
+  </PerformanceEnhancer.Defs.OptimizationModuleDef>
+
+  <PerformanceEnhancer.Defs.OptimizationModuleDef>
+    <defName>PE_OPT_TPS_03a</defName>
+    <label>Situational Thought Indexing</label>
+    <moduleId>OPT-TPS-03a</moduleId>
+    <settingKey>EnableThoughtCache</settingKey>
+    <group>TPS</group>
+    <requiresRestart>true</requiresRestart>
+  </PerformanceEnhancer.Defs.OptimizationModuleDef>
+
+  <PerformanceEnhancer.Defs.OptimizationModuleDef>
+    <defName>PE_OPT_TPS_03b</defName>
+    <label>Colony Aggregate Caching</label>
+    <moduleId>OPT-TPS-03b</moduleId>
+    <settingKey>EnableColonyAggregateCache</settingKey>
+    <group>TPS</group>
+    <requiresRestart>true</requiresRestart>
+  </PerformanceEnhancer.Defs.OptimizationModuleDef>
+
+  <PerformanceEnhancer.Defs.OptimizationModuleDef>
+    <defName>PE_OPT_TPS_03c</defName>
+    <label>Style Dominance Caching</label>
+    <moduleId>OPT-TPS-03c</moduleId>
+    <settingKey>EnableStyleDominanceCache</settingKey>
+    <group>TPS</group>
+    <requiresRestart>true</requiresRestart>
+  </PerformanceEnhancer.Defs.OptimizationModuleDef>
+
+  <PerformanceEnhancer.Defs.OptimizationModuleDef>
+    <defName>PE_OPT_TPS_04</defName>
+    <label>WorldPawn Tick &amp; Quest-Reservation Indexing</label>
+    <moduleId>OPT-TPS-04</moduleId>
+    <settingKey>EnableWorldPawnIndex</settingKey>
+    <group>TPS</group>
+    <requiresRestart>true</requiresRestart>
+  </PerformanceEnhancer.Defs.OptimizationModuleDef>
+
+  <PerformanceEnhancer.Defs.OptimizationModuleDef>
+    <defName>PE_OPT_TPS_05</defName>
+    <label>Work Search Ordering &amp; Allocation Reduction</label>
+    <moduleId>OPT-TPS-05</moduleId>
+    <settingKey>EnableWorkSearchReorder</settingKey>
+    <group>TPS</group>
+    <requiresRestart>true</requiresRestart>
+  </PerformanceEnhancer.Defs.OptimizationModuleDef>
+
+  <PerformanceEnhancer.Defs.OptimizationModuleDef>
+    <defName>PE_OPT_TPS_06</defName>
+    <label>Hauling Storage Filtering &amp; Negative Caching</label>
+    <moduleId>OPT-TPS-06</moduleId>
+    <settingKey>EnableHaulStorageCache</settingKey>
+    <group>TPS</group>
+    <requiresRestart>true</requiresRestart>
+  </PerformanceEnhancer.Defs.OptimizationModuleDef>
+
+  <PerformanceEnhancer.Defs.OptimizationModuleDef>
+    <defName>PE_OPT_TPS_07</defName>
+    <label>Stat Calculation Caching</label>
+    <moduleId>OPT-TPS-07</moduleId>
+    <settingKey>EnableStatCache</settingKey>
+    <group>TPS</group>
+    <requiresRestart>true</requiresRestart>
+  </PerformanceEnhancer.Defs.OptimizationModuleDef>
+
+  <PerformanceEnhancer.Defs.OptimizationModuleDef>
+    <defName>PE_OPT_TPS_08</defName>
+    <label>Comfortable Temperature Range Caching</label>
+    <moduleId>OPT-TPS-08</moduleId>
+    <settingKey>EnableComfortTempCache</settingKey>
+    <group>TPS</group>
+    <requiresRestart>true</requiresRestart>
+  </PerformanceEnhancer.Defs.OptimizationModuleDef>
+
+  <PerformanceEnhancer.Defs.OptimizationModuleDef>
+    <defName>PE_OPT_TPS_09a</defName>
+    <label>Region Update Skip</label>
+    <moduleId>OPT-TPS-09a</moduleId>
+    <settingKey>EnableRegionUpdateSkip</settingKey>
+    <group>TPS</group>
+    <requiresRestart>true</requiresRestart>
+  </PerformanceEnhancer.Defs.OptimizationModuleDef>
+
+  <PerformanceEnhancer.Defs.OptimizationModuleDef>
+    <defName>PE_OPT_TPS_09b</defName>
+    <label>PathFinder Request Pooling</label>
+    <moduleId>OPT-TPS-09b</moduleId>
+    <settingKey>EnablePathFinderPooling</settingKey>
+    <group>TPS</group>
+    <requiresRestart>true</requiresRestart>
+  </PerformanceEnhancer.Defs.OptimizationModuleDef>
+
+  <PerformanceEnhancer.Defs.OptimizationModuleDef>
+    <defName>PE_OPT_TPS_10a</defName>
+    <label>Repairable Early Exit</label>
+    <moduleId>OPT-TPS-10a</moduleId>
+    <settingKey>EnableRepairableEarlyExit</settingKey>
+    <group>TPS</group>
+    <requiresRestart>true</requiresRestart>
+  </PerformanceEnhancer.Defs.OptimizationModuleDef>
+
+  <PerformanceEnhancer.Defs.OptimizationModuleDef>
+    <defName>PE_OPT_TPS_10b</defName>
+    <label>Deep Drill Fast Path</label>
+    <moduleId>OPT-TPS-10b</moduleId>
+    <settingKey>EnableDeepDrillFastPath</settingKey>
+    <group>TPS</group>
+    <requiresRestart>true</requiresRestart>
+  </PerformanceEnhancer.Defs.OptimizationModuleDef>
+
+  <PerformanceEnhancer.Defs.OptimizationModuleDef>
+    <defName>PE_OPT_TPS_10c</defName>
+    <label>Hungry Pawn Tick Cache</label>
+    <moduleId>OPT-TPS-10c</moduleId>
+    <settingKey>EnableHungryPawnTickCache</settingKey>
+    <group>TPS</group>
+    <requiresRestart>true</requiresRestart>
+  </PerformanceEnhancer.Defs.OptimizationModuleDef>
+
+  <PerformanceEnhancer.Defs.OptimizationModuleDef>
+    <defName>PE_OPT_TPS_10d</defName>
+    <label>Container Pawn Cache</label>
+    <moduleId>OPT-TPS-10d</moduleId>
+    <settingKey>EnableContainerPawnCache</settingKey>
+    <group>TPS</group>
+    <requiresRestart>true</requiresRestart>
+  </PerformanceEnhancer.Defs.OptimizationModuleDef>
+
+  <PerformanceEnhancer.Defs.OptimizationModuleDef>
+    <defName>PE_OPT_TPS_10e</defName>
+    <label>Faction Pawn Type Cache</label>
+    <moduleId>OPT-TPS-10e</moduleId>
+    <settingKey>EnableFactionPawnTypeCache</settingKey>
+    <group>TPS</group>
+    <requiresRestart>true</requiresRestart>
+  </PerformanceEnhancer.Defs.OptimizationModuleDef>
+
+  <PerformanceEnhancer.Defs.OptimizationModuleDef>
+    <defName>PE_OPT_TPS_10f</defName>
+    <label>Hot-Path Diagnostic Guards</label>
+    <moduleId>OPT-TPS-10f</moduleId>
+    <settingKey>EnableHotPathDiagnosticGuards</settingKey>
+    <group>TPS</group>
+    <requiresRestart>true</requiresRestart>
+  </PerformanceEnhancer.Defs.OptimizationModuleDef>
+
+  <PerformanceEnhancer.Defs.OptimizationModuleDef>
+    <defName>PE_OPT_TPS_11</defName>
+    <label>Alerts Throttling</label>
+    <moduleId>OPT-TPS-11</moduleId>
+    <settingKey>EnableAlertThrottling</settingKey>
+    <group>TPS</group>
+    <requiresRestart>false</requiresRestart>
+  </PerformanceEnhancer.Defs.OptimizationModuleDef>
+
+  <PerformanceEnhancer.Defs.OptimizationModuleDef>
+    <defName>PE_OPT_FPS_01</defName>
+    <label>Section Layer Enum Unboxing</label>
+    <moduleId>OPT-FPS-01</moduleId>
+    <settingKey>EnableSectionLayerUnbox</settingKey>
+    <group>FPS</group>
+    <requiresRestart>true</requiresRestart>
+  </PerformanceEnhancer.Defs.OptimizationModuleDef>
+
+  <PerformanceEnhancer.Defs.OptimizationModuleDef>
+    <defName>PE_OPT_FPS_02</defName>
+    <label>Section Layer Buffer Pooling</label>
+    <moduleId>OPT-FPS-02</moduleId>
+    <settingKey>EnableSectionLayerPooling</settingKey>
+    <group>FPS</group>
+    <requiresRestart>true</requiresRestart>
+  </PerformanceEnhancer.Defs.OptimizationModuleDef>
+
+  <PerformanceEnhancer.Defs.OptimizationModuleDef>
+    <defName>PE_OPT_FPS_03</defName>
+    <label>Dynamic Draw String Guards</label>
+    <moduleId>OPT-FPS-03</moduleId>
+    <settingKey>EnableDrawStringGuards</settingKey>
+    <group>FPS</group>
+    <requiresRestart>true</requiresRestart>
+  </PerformanceEnhancer.Defs.OptimizationModuleDef>
+
+  <PerformanceEnhancer.Defs.OptimizationModuleDef>
+    <defName>PE_OPT_GC_01</defName>
+    <label>Zero-Alloc Collection Helpers</label>
+    <moduleId>OPT-GC-01</moduleId>
+    <settingKey>EnableZeroAllocCollectionHelpers</settingKey>
+    <group>GC</group>
+    <requiresRestart>true</requiresRestart>
+  </PerformanceEnhancer.Defs.OptimizationModuleDef>
+
+  <PerformanceEnhancer.Defs.OptimizationModuleDef>
+    <defName>PE_OPT_GC_02</defName>
+    <label>Zero-Alloc Radial Cell Enumeration</label>
+    <moduleId>OPT-GC-02</moduleId>
+    <settingKey>EnableZeroAllocRadial</settingKey>
+    <group>GC</group>
+    <requiresRestart>true</requiresRestart>
+  </PerformanceEnhancer.Defs.OptimizationModuleDef>
+
+  <PerformanceEnhancer.Defs.OptimizationModuleDef>
+    <defName>PE_OPT_GC_03</defName>
+    <label>Grammar &amp; Rich-Text Cache</label>
+    <moduleId>OPT-GC-03</moduleId>
+    <settingKey>EnableTextAndGrammarCache</settingKey>
+    <group>GC</group>
+    <requiresRestart>true</requiresRestart>
+  </PerformanceEnhancer.Defs.OptimizationModuleDef>
+
+  <PerformanceEnhancer.Defs.OptimizationModuleDef>
+    <defName>PE_OPT_GC_04</defName>
+    <label>XML Load-Time Cache</label>
+    <moduleId>OPT-GC-04</moduleId>
+    <settingKey>EnableXmlLoadCache</settingKey>
+    <group>Load</group>
+    <requiresRestart>true</requiresRestart>
+  </PerformanceEnhancer.Defs.OptimizationModuleDef>
+
+  <PerformanceEnhancer.Defs.OptimizationModuleDef>
+    <defName>PE_OPT_TPS_12</defName>
+    <label>Experimental Parallel Pawn Ticks</label>
+    <moduleId>OPT-TPS-12</moduleId>
+    <settingKey>EnableParallelPawnTicks</settingKey>
+    <group>Exp</group>
+    <requiresRestart>true</requiresRestart>
+  </PerformanceEnhancer.Defs.OptimizationModuleDef>
+</Defs>

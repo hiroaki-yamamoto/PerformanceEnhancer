@@ -1,0 +1,88 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LanguageData>
+  <PE_ModName>Performance Enhancer</PE_ModName>
+  <PE_Tab_Tps>TPS</PE_Tab_Tps>
+  <PE_Tab_FpsGc>FPS &amp; GC</PE_Tab_FpsGc>
+  <PE_Tab_Compat>Compatibility</PE_Tab_Compat>
+  <PE_Tab_Experimental>Experimental</PE_Tab_Experimental>
+
+  <PE_RestartBanner>Restart required for one or more changed settings to take effect.</PE_RestartBanner>
+  <PE_ResetDefaults>Reset Defaults</PE_ResetDefaults>
+  <PE_CopySummary>Copy Compatibility Summary</PE_CopySummary>
+  <PE_SummaryCopied>Compatibility summary copied to clipboard.</PE_SummaryCopied>
+
+  <PE_Status_Active>Active</PE_Status_Active>
+  <PE_Status_Superseded>Superseded (disable in MG)</PE_Status_Superseded>
+  <PE_Status_Yielded>Yielded to Missile Girl</PE_Status_Yielded>
+  <PE_Status_Disabled>Disabled</PE_Status_Disabled>
+  <PE_Status_Failed>Failed</PE_Status_Failed>
+  <PE_Status_NotYetImplemented>Planned (not yet active)</PE_Status_NotYetImplemented>
+
+  <PE_MgDetected>Missile Girl detected (vr.missilegirl).</PE_MgDetected>
+  <PE_MgNotDetected>Missile Girl is not active.</PE_MgNotDetected>
+  <PE_DiagnosticsHeader>Diagnostics &amp; Module Status</PE_DiagnosticsHeader>
+  <PE_EnableDebugDiagnostics>Enable debug hit/miss diagnostics</PE_EnableDebugDiagnostics>
+  <PE_EnableDebugDiagnostics_Tip>Records lightweight lock-free cache hit and miss counters. Slightly increases overhead when enabled.</PE_EnableDebugDiagnostics_Tip>
+  <PE_PreferPeAlertThrottlingOverMg>Prefer PE alert throttling over Missile Girl Proton</PE_PreferPeAlertThrottlingOverMg>
+  <PE_PreferPeAlertThrottlingOverMg_Tip>When enabled, Performance Enhancer overrides Missile Girl Proton alert throttling. Disable Proton in Missile Girl to avoid duplicate work.</PE_PreferPeAlertThrottlingOverMg_Tip>
+
+  <PE_EnableReservationIndex>OPT-TPS-01: Reservation lookup indexing</PE_EnableReservationIndex>
+  <PE_EnableReservationIndex_Tip>Indexes reservations by target (Thing ID or cell index) for O(1) lock-free lookups while keeping vanilla reservation lists intact.</PE_EnableReservationIndex_Tip>
+  <PE_EnableBeautyCellCache>OPT-TPS-02: Per-cell beauty caching</PE_EnableBeautyCellCache>
+  <PE_EnableBeautyCellCache_Tip>Caches exact per-cell beauty values with invalidation on thing, terrain, roof, pollution, and slot group changes. Supersedes Missile Girl beauty sampling.</PE_EnableBeautyCellCache_Tip>
+  <PE_EnableThoughtCache>OPT-TPS-03a: Situational thought indexing</PE_EnableThoughtCache>
+  <PE_EnableThoughtCache_Tip>Avoids redundant linear scans when updating situational mood and social thoughts.</PE_EnableThoughtCache_Tip>
+  <PE_EnableColonyAggregateCache>OPT-TPS-03b: Colony aggregate caching</PE_EnableColonyAggregateCache>
+  <PE_EnableColonyAggregateCache_Tip>Caches immutable snapshots of colony child/slavery aggregates invalidated on pawn lifecycle changes.</PE_EnableColonyAggregateCache_Tip>
+  <PE_EnableStyleDominanceCache>OPT-TPS-03c: Style dominance caching</PE_EnableStyleDominanceCache>
+  <PE_EnableStyleDominanceCache_Tip>Memoizes floor style dominance per TerrainDef during Ideology room scans.</PE_EnableStyleDominanceCache_Tip>
+  <PE_EnableWorldPawnIndex>OPT-TPS-04: WorldPawn quest-reservation indexing</PE_EnableWorldPawnIndex>
+  <PE_EnableWorldPawnIndex_Tip>Caches quest-reserved and borrowed world pawns in immutable snapshots. Supersedes Missile Girl Soyuz heuristics.</PE_EnableWorldPawnIndex_Tip>
+  <PE_EnableWorkSearchReorder>OPT-TPS-05: Work search ordering &amp; pooling</PE_EnableWorkSearchReorder>
+  <PE_EnableWorkSearchReorder_Tip>Reduces allocations and avoids redundant reachability checks in work searches.</PE_EnableWorkSearchReorder_Tip>
+  <PE_EnableHaulStorageCache>OPT-TPS-06: Hauling storage negative caching</PE_EnableHaulStorageCache>
+  <PE_EnableHaulStorageCache_Tip>Skips repeated full-map storage scans for unhaulable items until relevant storage state changes.</PE_EnableHaulStorageCache_Tip>
+
+  <PE_EnableStatCache>OPT-TPS-07: Stat calculation caching</PE_EnableStatCache>
+  <PE_EnableStatCache_Tip>Single-probe sharded stat cache invalidated on pawn/equipment/hediff/gene changes.</PE_EnableStatCache_Tip>
+  <PE_EnableComfortTempCache>OPT-TPS-08: Comfortable temperature caching</PE_EnableComfortTempCache>
+  <PE_EnableComfortTempCache_Tip>Caches per-pawn FloatRange without LINQ or delegate allocations.</PE_EnableComfortTempCache_Tip>
+  <PE_EnableRegionUpdateSkip>OPT-TPS-09a: Region update skip</PE_EnableRegionUpdateSkip>
+  <PE_EnableRegionUpdateSkip_Tip>Skips deregister/register churn when a pawn remains in the same region.</PE_EnableRegionUpdateSkip_Tip>
+  <PE_EnablePathFinderPooling>OPT-TPS-09b: PathFinder request pooling</PE_EnablePathFinderPooling>
+  <PE_EnablePathFinderPooling_Tip>Pools single-element PathRequest arrays on synchronous path queries.</PE_EnablePathFinderPooling_Tip>
+  <PE_EnableRepairableEarlyExit>OPT-TPS-10a: Repairable early exit</PE_EnableRepairableEarlyExit>
+  <PE_EnableRepairableEarlyExit_Tip>Checks repairable/useHitPoints flags before querying map repair lists.</PE_EnableRepairableEarlyExit_Tip>
+  <PE_EnableDeepDrillFastPath>OPT-TPS-10b: Deep drill fast path</PE_EnableDeepDrillFastPath>
+  <PE_EnableDeepDrillFastPath_Tip>Caches biome bedrock lookups inside CanDrillNow.</PE_EnableDeepDrillFastPath_Tip>
+  <PE_EnableHungryPawnTickCache>OPT-TPS-10c: Hungry pawn tick cache</PE_EnableHungryPawnTickCache>
+  <PE_EnableHungryPawnTickCache_Tip>Caches hungry baby and patient lists once per tick per map.</PE_EnableHungryPawnTickCache_Tip>
+  <PE_EnableContainerPawnCache>OPT-TPS-10d: Container pawn cache</PE_EnableContainerPawnCache>
+  <PE_EnableContainerPawnCache_Tip>Caches pawns held inside containers until ownership changes.</PE_EnableContainerPawnCache_Tip>
+  <PE_EnableFactionPawnTypeCache>OPT-TPS-10e: Faction pawn type cache</PE_EnableFactionPawnTypeCache>
+  <PE_EnableFactionPawnTypeCache_Tip>Maintains filtered animal and mech sub-lists per faction.</PE_EnableFactionPawnTypeCache_Tip>
+  <PE_EnableHotPathDiagnosticGuards>OPT-TPS-10f: Hot-path diagnostic guards</PE_EnableHotPathDiagnosticGuards>
+  <PE_EnableHotPathDiagnosticGuards_Tip>Guards string formatting inside TickList, TickManager, and WealthWatcher hot paths.</PE_EnableHotPathDiagnosticGuards_Tip>
+  <PE_EnableAlertThrottling>OPT-TPS-11: Alerts throttling</PE_EnableAlertThrottling>
+  <PE_EnableAlertThrottling_Tip>Staggers alert recalculation across configurable tick intervals.</PE_EnableAlertThrottling_Tip>
+  <PE_AlertUpdateIntervalTicks>Alert update interval (ticks): {0}</PE_AlertUpdateIntervalTicks>
+
+  <PE_EnableSectionLayerUnbox>OPT-FPS-01: Eliminate section layer enum boxing</PE_EnableSectionLayerUnbox>
+  <PE_EnableSectionLayerUnbox_Tip>Replaces boxed enum flag checks in terrain and substructure section layers with bitwise ops.</PE_EnableSectionLayerUnbox_Tip>
+  <PE_EnableSectionLayerPooling>OPT-FPS-02: Section layer buffer pooling</PE_EnableSectionLayerPooling>
+  <PE_EnableSectionLayerPooling_Tip>Reuses pooled scratch arrays during shadow, terrain, and lighting rebuilds.</PE_EnableSectionLayerPooling_Tip>
+  <PE_EnableDrawStringGuards>OPT-FPS-03: Dynamic draw string guards</PE_EnableDrawStringGuards>
+  <PE_EnableDrawStringGuards_Tip>Guards profiler/debug string formatting in DynamicDrawManager and PawnRenderTree.</PE_EnableDrawStringGuards_Tip>
+  <PE_EnableZeroAllocCollectionHelpers>OPT-GC-01: Zero-alloc collection helpers</PE_EnableZeroAllocCollectionHelpers>
+  <PE_EnableZeroAllocCollectionHelpers_Tip>Eliminates boxing and LINQ overhead in ThingOwner and GenCollection helpers.</PE_EnableZeroAllocCollectionHelpers_Tip>
+  <PE_EnableZeroAllocRadial>OPT-GC-02: Zero-alloc radial cell enumeration</PE_EnableZeroAllocRadial>
+  <PE_EnableZeroAllocRadial_Tip>Uses a stack-only struct enumerator instead of iterator state machines.</PE_EnableZeroAllocRadial_Tip>
+  <PE_EnableTextAndGrammarCache>OPT-GC-03: Grammar &amp; rich-text cache</PE_EnableTextAndGrammarCache>
+  <PE_EnableTextAndGrammarCache_Tip>Caches ColoredText resolution and mixed-assembly generic type lookups.</PE_EnableTextAndGrammarCache_Tip>
+  <PE_EnableXmlLoadCache>OPT-GC-04: XML load-time cache</PE_EnableXmlLoadCache>
+  <PE_EnableXmlLoadCache_Tip>Caches parsed XML Def assets keyed by deterministic content hash. Yields to Missile Girl Gagarin.</PE_EnableXmlLoadCache_Tip>
+
+  <PE_ExperimentalWarning>WARNING: Experimental options may introduce nondeterminism or conflicts with third-party mods. Keep disabled unless you understand the risks and back up your saves.</PE_ExperimentalWarning>
+  <PE_EnableParallelPawnTicks>OPT-TPS-12: Experimental parallel pawn ticks</PE_EnableParallelPawnTicks>
+  <PE_EnableParallelPawnTicks_Tip>Off by default. Requires full hazard-site isolation before enabling in live colonies.</PE_EnableParallelPawnTicks_Tip>
+</LanguageData>
