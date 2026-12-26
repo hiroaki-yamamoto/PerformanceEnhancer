@@ -71,6 +71,20 @@ public sealed class CompatAndManifestTests {
     Assert.Equal(240, SettingsDefaults.ClampAlertInterval(999));
     Assert.Equal(30, SettingsDefaults.ClampAlertInterval(30));
 
+    int maxCores = SettingsDefaults.MaxParallelPawnTickCores;
+    Assert.True(maxCores >= SettingsDefaults.MinParallelPawnTickCores);
+    Assert.InRange(
+      SettingsDefaults.DefaultParallelPawnTickCores,
+      SettingsDefaults.MinParallelPawnTickCores,
+      maxCores);
+    Assert.Equal(1, SettingsDefaults.ClampParallelPawnTickCores(0));
+    Assert.Equal(1, SettingsDefaults.ClampParallelPawnTickCores(-4, 8));
+    Assert.Equal(4, SettingsDefaults.ClampParallelPawnTickCores(4, 8));
+    Assert.Equal(8, SettingsDefaults.ClampParallelPawnTickCores(16, 8));
+    Assert.Equal(1, SettingsDefaults.ClampParallelPawnTickCores(4, 0));
+    Assert.Equal(
+      maxCores, SettingsDefaults.ClampParallelPawnTickCores(maxCores + 10));
+
     List<int> list = ThreadStaticLists<int>.Rent();
     list.Add(1);
     list.Add(2);

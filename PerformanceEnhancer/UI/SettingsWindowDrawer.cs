@@ -4,6 +4,7 @@ using PerformanceEnhancer.Core.Compat;
 using PerformanceEnhancer.Core.Diagnostics;
 using PerformanceEnhancer.Core.Settings;
 using PerformanceEnhancer.Modules;
+using PerformanceEnhancer.Modules.Tps;
 using PerformanceEnhancer.Settings;
 using RimWorld;
 using UnityEngine;
@@ -26,7 +27,7 @@ public sealed class SettingsWindowDrawer {
   private static readonly Color BannerColor = new(1f, 0.85f, 0.35f);
   private static readonly Color WarningColor = new(1f, 0.7f, 0.35f);
 
-  private readonly float[] _contentHeights = { 760f, 360f, 760f, 200f };
+  private readonly float[] _contentHeights = { 760f, 360f, 760f, 240f };
   private List<TabRecord>? _tabs;
   private SettingsTab _activeTab = SettingsTab.Tps;
   private Vector2 _scrollPosition;
@@ -95,6 +96,8 @@ public sealed class SettingsWindowDrawer {
         "PE_ResetDefaults".Translate())) {
       settings.ResetDefaults();
       ModuleDiagnostics.Enabled = settings.EnableDebugDiagnostics;
+      ParallelPawnTickModule.SetMaxDegreeOfParallelism(
+        settings.ParallelPawnTickCores);
     }
     if (Widgets.ButtonText(
         new Rect(footer.x + btnWidth + 12f, footer.y, btnWidth, footer.height),
@@ -294,6 +297,29 @@ public sealed class SettingsWindowDrawer {
     CheckboxWithStatus(
       listing, "OPT-TPS-12", "PE_EnableParallelPawnTicks",
       ref s.EnableParallelPawnTicks, registry);
+    if (s.EnableParallelPawnTicks) {
+      int maxCores = SettingsDefaults.MaxParallelPawnTickCores;
+      s.ParallelPawnTickCores = SettingsDefaults.ClampParallelPawnTickCores(
+        s.ParallelPawnTickCores, maxCores);
+      string coresLabel = "PE_ParallelPawnTickCores".Translate(
+        s.ParallelPawnTickCores, maxCores);
+      if (maxCores > SettingsDefaults.MinParallelPawnTickCores) {
+        float raw = listing.SliderLabeled(
+          coresLabel,
+          s.ParallelPawnTickCores,
+          SettingsDefaults.MinParallelPawnTickCores,
+          maxCores);
+        s.ParallelPawnTickCores = SettingsDefaults.ClampParallelPawnTickCores(
+          Mathf.RoundToInt(raw), maxCores);
+      } else {
+        listing.Label(coresLabel);
+      }
+      Text.Font = GameFont.Tiny;
+      listing.Label("PE_ParallelPawnTickCores_Tip".Translate());
+      Text.Font = GameFont.Small;
+      ParallelPawnTickModule.SetMaxDegreeOfParallelism(
+        s.ParallelPawnTickCores);
+    }
   }
 
   private static void CheckboxWithStatus(
@@ -333,6 +359,9 @@ public sealed class SettingsWindowDrawer {
     sb.AppendLine(
       $"MissileGirl Active: {MissileGirlCompat.Current.IsInstalled}");
     sb.AppendLine($"Pending Restart: {settings.HasPendingRestart()}");
+    sb.AppendLine(
+      $"Parallel Pawn Tick Cores: {settings.ParallelPawnTickCores} / " +
+      $"{SettingsDefaults.MaxParallelPawnTickCores}");
     foreach (PatchApplyResult r in registry.SnapshotResults()) {
       sb.AppendLine(
         $"- {r.ModuleId} ({r.SettingKey}): {r.Decision.Status} " +

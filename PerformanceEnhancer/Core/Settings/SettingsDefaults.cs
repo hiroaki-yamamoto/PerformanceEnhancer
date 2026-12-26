@@ -14,6 +14,21 @@ public static class SettingsDefaults {
   /// <summary>Maximum allowed alert update interval in ticks.</summary>
   public const int MaxAlertUpdateIntervalTicks = 240;
 
+  /// <summary>Minimum allowed CPU cores for parallel pawn ticks.</summary>
+  public const int MinParallelPawnTickCores = 1;
+
+  /// <summary>
+  /// Maximum allowed CPU cores for parallel pawn ticks on this machine.
+  /// </summary>
+  public static int MaxParallelPawnTickCores =>
+    Math.Max(MinParallelPawnTickCores, Environment.ProcessorCount);
+
+  /// <summary>
+  /// Default CPU core count for parallel pawn ticks (all logical cores).
+  /// </summary>
+  public static int DefaultParallelPawnTickCores =>
+    MaxParallelPawnTickCores;
+
   /// <summary>Safety TTL in ticks for per-cell beauty cache entries.</summary>
   public const int BeautyCacheMaxAgeTicks = 1024;
 
@@ -34,5 +49,34 @@ public static class SettingsDefaults {
   public static int ClampAlertInterval(int ticks) {
     return Math.Clamp(
       ticks, MinAlertUpdateIntervalTicks, MaxAlertUpdateIntervalTicks);
+  }
+
+  /// <summary>
+  /// Clamps a parallel pawn tick core count into the range supported by the
+  /// current machine.
+  /// </summary>
+  /// <param name="cores">Requested number of CPU cores.</param>
+  /// <returns>
+  /// Clamped value between <see cref="MinParallelPawnTickCores"/> and
+  /// <see cref="MaxParallelPawnTickCores"/> inclusive.
+  /// </returns>
+  public static int ClampParallelPawnTickCores(int cores) {
+    return ClampParallelPawnTickCores(cores, MaxParallelPawnTickCores);
+  }
+
+  /// <summary>
+  /// Clamps a parallel pawn tick core count into the range
+  /// [<see cref="MinParallelPawnTickCores"/>, <paramref name="maxCores"/>].
+  /// Values of <paramref name="maxCores"/> below the minimum are raised to
+  /// <see cref="MinParallelPawnTickCores"/>.
+  /// </summary>
+  /// <param name="cores">Requested number of CPU cores.</param>
+  /// <param name="maxCores">
+  /// Upper bound on available logical CPU cores.
+  /// </param>
+  /// <returns>Clamped CPU core count.</returns>
+  public static int ClampParallelPawnTickCores(int cores, int maxCores) {
+    int upper = Math.Max(MinParallelPawnTickCores, maxCores);
+    return Math.Clamp(cores, MinParallelPawnTickCores, upper);
   }
 }

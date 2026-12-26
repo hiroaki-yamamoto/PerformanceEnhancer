@@ -1,6 +1,7 @@
 using HarmonyLib;
 using PerformanceEnhancer.Core.Compat;
 using PerformanceEnhancer.Core.Parallel;
+using PerformanceEnhancer.Core.Settings;
 using PerformanceEnhancer.Settings;
 using Verse;
 
@@ -36,6 +37,26 @@ public sealed class ParallelPawnTickModule : PatchModuleBase {
   /// </summary>
   public static DeferredCommitQueue CommitQueue { get; } = new();
 
+  private static int _maxDegreeOfParallelism =
+    SettingsDefaults.DefaultParallelPawnTickCores;
+
+  /// <summary>
+  /// Maximum number of CPU cores configured for parallel pawn ticks.
+  /// Thread-safe for lock-free reads from worker dispatch code.
+  /// </summary>
+  public static int MaxDegreeOfParallelism =>
+    Volatile.Read(ref _maxDegreeOfParallelism);
+
+  /// <summary>
+  /// Updates the configured CPU core count atomically after clamping it to
+  /// this machine's supported range.
+  /// </summary>
+  /// <param name="cores">Requested number of CPU cores.</param>
+  public static void SetMaxDegreeOfParallelism(int cores) {
+    int clamped = SettingsDefaults.ClampParallelPawnTickCores(cores);
+    Volatile.Write(ref _maxDegreeOfParallelism, clamped);
+  }
+
   /// <summary>Initializes the OPT-TPS-12 module descriptor.</summary>
   public ParallelPawnTickModule()
     : base(ModuleId, nameof(OptimizationSettings.EnableParallelPawnTicks)) {
@@ -62,7 +83,7 @@ public sealed class ParallelPawnTickModule : PatchModuleBase {
     Harmony harmony,
     OptimizationSettings settings) {
     _ = harmony;
-    _ = settings;
+    SetMaxDegreeOfParallelism(settings.ParallelPawnTickCores);
 
     if (HasIncompatibleParallelMod()) {
       return PatchApplyResult.Skipped(
@@ -78,7 +99,8 @@ public sealed class ParallelPawnTickModule : PatchModuleBase {
       this,
       new CompatDecision(
         CompatStatus.Active,
-        "Opt-in barrier infrastructure ready (guarded safe mode)."),
+        "Opt-in barrier infrastructure ready " +
+        $"(guarded safe mode, {MaxDegreeOfParallelism} cores)."),
       0);
   }
 

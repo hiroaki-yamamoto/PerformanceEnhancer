@@ -46,6 +46,8 @@ public sealed class OptimizationSettings : ModSettings {
 
   // P4: Experimental
   public bool EnableParallelPawnTicks = false;
+  public int ParallelPawnTickCores =
+    SettingsDefaults.DefaultParallelPawnTickCores;
 
   // Compatibility & Diagnostics
   public bool PreferPeAlertThrottlingOverMg = false;
@@ -137,6 +139,7 @@ public sealed class OptimizationSettings : ModSettings {
 
     EnableXmlLoadCache = true;
     EnableParallelPawnTicks = false;
+    ParallelPawnTickCores = SettingsDefaults.DefaultParallelPawnTickCores;
     PreferPeAlertThrottlingOverMg = false;
     EnableDebugDiagnostics = false;
   }
@@ -211,6 +214,10 @@ public sealed class OptimizationSettings : ModSettings {
       ref EnableXmlLoadCache, nameof(EnableXmlLoadCache), true);
     Scribe_Values.Look(
       ref EnableParallelPawnTicks, nameof(EnableParallelPawnTicks), false);
+    Scribe_Values.Look(
+      ref ParallelPawnTickCores,
+      nameof(ParallelPawnTickCores),
+      SettingsDefaults.DefaultParallelPawnTickCores);
 
     Scribe_Values.Look(
       ref PreferPeAlertThrottlingOverMg,
@@ -221,6 +228,8 @@ public sealed class OptimizationSettings : ModSettings {
 
     AlertUpdateIntervalTicks =
       SettingsDefaults.ClampAlertInterval(AlertUpdateIntervalTicks);
+    ParallelPawnTickCores =
+      SettingsDefaults.ClampParallelPawnTickCores(ParallelPawnTickCores);
     base.ExposeData();
   }
 
