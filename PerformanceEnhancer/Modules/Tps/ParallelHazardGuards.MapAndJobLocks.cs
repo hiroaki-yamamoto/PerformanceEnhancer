@@ -597,6 +597,12 @@ internal static partial class ParallelHazardGuards {
       harmony, typeof(UniqueIDsManager), "GetNextID",
       nameof(EnterJobPoolLock), nameof(ExitJobPoolLock));
 
+    // GenSpawn.Spawn (First/Last priority covers foreign prefixes/postfixes
+    // such as Replace_Stuff.NewThing.TransferSettings and unguarded callers
+    // like MoteMaker.MakeInteractionOverlay -> GenSpawn.Spawn).
+    count += PatchAllWrappedSimulationLock(
+      harmony, typeof(GenSpawn), nameof(GenSpawn.Spawn));
+
     // Thing.SpawnSetup / DeSpawn / Destroy / stack mutations (First/Last
     // priority covers foreign hooks such as Pick Up And Haul or storage
     // mods and prevents double-destroy races on shared ingredient stacks).

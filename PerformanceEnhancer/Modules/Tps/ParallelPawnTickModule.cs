@@ -90,7 +90,9 @@ public sealed class ParallelPawnTickModule : PatchModuleBase {
     "Region",
     "CompSightstealer",
     "Pawn_PathFollower",
-    "LongEventHandler"
+    "LongEventHandler",
+    "GenSpawn",
+    "Replace_Stuff"
   };
 
   /// <summary>

@@ -27,6 +27,7 @@ internal static partial class ParallelHazardGuards {
     count += PatchAutoTurretsLoopGuardSafety(harmony);
     count += PatchOmniCrafterSightSafety(harmony);
     count += PatchPickUpAndHaulSafety(harmony);
+    count += PatchReplaceStuffSafety(harmony);
     return count;
   }
 
@@ -237,5 +238,23 @@ internal static partial class ParallelHazardGuards {
     }
 
     return count;
+  }
+
+  // ---- Replace_Stuff static non-thread-safe replacement caches ----
+
+  private static int PatchReplaceStuffSafety(Harmony harmony) {
+    Type? ntr = AccessTools.TypeByName(
+      "Replace_Stuff.NewThing.NewThingReplacement");
+    if (ntr == null) {
+      return 0;
+    }
+    return PatchMethodsWrappedSimulationLock(
+      harmony,
+      ntr,
+      "CanReplace",
+      "IsNewThingReplacement",
+      "FinalizeNewThingReplace",
+      "BeingReplacedByNewThing",
+      "CacheCleanup");
   }
 }
