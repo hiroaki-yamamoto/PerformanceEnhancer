@@ -301,6 +301,10 @@ internal static partial class ParallelHazardGuards {
       new[] { typeof(Window) }, patch,
       prefix: nameof(PrefixWindowStackAdd));
     count += HarmonyPatchHelper.PatchOptional(
+      harmony, typeof(Selector), nameof(Selector.Select),
+      new[] { typeof(object), typeof(bool), typeof(bool) }, patch,
+      prefix: nameof(PrefixSelectorSelect));
+    count += HarmonyPatchHelper.PatchOptional(
       harmony, typeof(Selector), nameof(Selector.Deselect),
       new[] { typeof(object) }, patch,
       prefix: nameof(PrefixSelectorDeselect));
@@ -443,6 +447,25 @@ internal static partial class ParallelHazardGuards {
     }
     ParallelPawnTickModule.CommitQueue.Enqueue(() =>
       __instance.Add(window));
+    return false;
+  }
+
+  private static bool PrefixSelectorSelect(
+    Selector __instance,
+    object obj,
+    bool playSound,
+    bool forceDesignatorDeselect) {
+    if (!ParallelTickContext.IsWorkerThread) {
+      return true;
+    }
+    if (obj != null) {
+      ParallelPawnTickModule.CommitQueue.Enqueue(() => {
+        if (obj is Thing { Destroyed: true }) {
+          return;
+        }
+        __instance.Select(obj, playSound, forceDesignatorDeselect);
+      });
+    }
     return false;
   }
 

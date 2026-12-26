@@ -75,7 +75,10 @@ public sealed class ParallelPawnTickModule : PatchModuleBase {
     "TendUtility",
     "Precept",
     "PathFinder",
-    "PawnPathPool"
+    "PawnPathPool",
+    "Selector",
+    "Pawn_CarryTracker",
+    "ListerMergeables"
   };
 
   /// <summary>

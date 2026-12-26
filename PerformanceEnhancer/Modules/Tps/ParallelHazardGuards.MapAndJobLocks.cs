@@ -596,7 +596,8 @@ internal static partial class ParallelHazardGuards {
       harmony, typeof(UniqueIDsManager), "GetNextID",
       nameof(EnterJobPoolLock), nameof(ExitJobPoolLock));
 
-    // Thing.SpawnSetup / DeSpawn (First/Last priority covers foreign hooks)
+    // Thing.SpawnSetup / DeSpawn / stack mutations (First/Last priority
+    // covers foreign hooks such as Pick Up And Haul or storage mods).
     Type thingType = typeof(Thing);
     count += PatchWrappedMapMutation(
       harmony, thingType, nameof(Thing.SpawnSetup),
@@ -604,6 +605,45 @@ internal static partial class ParallelHazardGuards {
     count += PatchWrappedMapMutation(
       harmony, thingType, nameof(Thing.DeSpawn),
       new[] { typeof(DestroyMode) });
+    count += PatchWrappedMapMutation(
+      harmony, thingType, nameof(Thing.SplitOff),
+      new[] { typeof(int) });
+    count += PatchWrappedMapMutation(
+      harmony, thingType, nameof(Thing.TryAbsorbStack),
+      new[] { typeof(Thing), typeof(bool) });
+
+    // Pawn_CarryTracker (serializes SplitOff -> ThingOwner.TryAdd so
+    // concurrent stack mutations cannot cause TryAdd to return > 0 while
+    // leaving CarriedThing null).
+    Type carryType = typeof(Pawn_CarryTracker);
+    count += PatchAllWrappedMapMutation(
+      harmony, carryType, nameof(Pawn_CarryTracker.TryStartCarry));
+    count += PatchAllWrappedMapMutation(
+      harmony, carryType, nameof(Pawn_CarryTracker.TryDropCarriedThing));
+    count += PatchAllWrappedMapMutation(
+      harmony, carryType, nameof(Pawn_CarryTracker.DestroyCarriedThing));
+
+    // ListerMergeables (mutated by Thing.SplitOff / TryAbsorbStack).
+    Type lm = typeof(ListerMergeables);
+    count += HarmonyPatchHelper.PatchOptional(
+      harmony, lm, nameof(ListerMergeables.ThingsPotentiallyNeedingMerging),
+      Type.EmptyTypes, typeof(ParallelHazardGuards),
+      prefix: nameof(EnterMapMutationLock),
+      postfix: nameof(SnapshotCellThingListPostfix),
+      finalizer: nameof(ExitMapMutationLock));
+    count += PatchGuardByName(
+      harmony, lm, "Check", new[] { typeof(Thing) },
+      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+    count += PatchGuardByName(
+      harmony, lm, "CheckAdd", new[] { typeof(Thing) },
+      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+    count += PatchGuardByName(
+      harmony, lm, "TryRemove", new[] { typeof(Thing) },
+      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
+    count += PatchGuardByName(
+      harmony, lm, nameof(ListerMergeables.RecalcAllInCell),
+      new[] { typeof(IntVec3) },
+      nameof(EnterMapMutationLock), nameof(ExitMapMutationLock));
 
     // RealtimeMoteList
     Type rml = typeof(RealtimeMoteList);
