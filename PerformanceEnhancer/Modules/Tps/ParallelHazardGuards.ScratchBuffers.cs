@@ -1,0 +1,675 @@
+using System.Collections.Frozen;
+using System.Reflection;
+using System.Reflection.Emit;
+using HarmonyLib;
+using PerformanceEnhancer.Core.Parallel;
+using RimWorld;
+using Verse;
+using Verse.AI;
+
+namespace PerformanceEnhancer.Modules.Tps;
+
+/// <summary>
+/// Replaces shared static and instance scratch collections with
+/// zero-contention <see cref="ThreadStaticAttribute"/> buffers on worker
+/// threads via IL transpilers backed by an immutable
+/// <see cref="FrozenDictionary{TKey,TVal}"/>.
+/// </summary>
+internal static partial class ParallelHazardGuards {
+  // Immutable-after-ApplyAll map of static scratch FieldInfo -> TLS getter
+  // MethodInfo so Harmony re-patching at runtime is always lock-free and safe.
+  private static FrozenDictionary<FieldInfo, MethodInfo> _scratchFieldMap =
+    FrozenDictionary<FieldInfo, MethodInfo>.Empty;
+
+  // Captured vanilla static scratch-field instances (initialized once).
+  private static List<Hediff>? _vanillaTmpHediffs;
+  private static HashSet<Hediff>? _vanillaTmpRemovedHediffs;
+  private static List<BodyPartRecord>? _vanillaHsTmpInjuredParts;
+  private static List<BodyPartRecord>? _vanillaHsTmpNaturallyHealing;
+  private static List<Thought>? _vanillaThTmpThoughts;
+  private static List<Thought>? _vanillaThTmpTotalMood;
+  private static List<ISocialThought>? _vanillaThTmpSocial;
+  private static List<ISocialThought>? _vanillaThTmpTotalOpinion;
+  private static List<IAttackTarget>? _vanillaAtfTmpTargets;
+  private static List<Pair<IAttackTarget, float>>? _vanillaAtfAvailShooting;
+  private static List<float>? _vanillaAtfTmpScores;
+  private static List<bool>? _vanillaAtfTmpCanShoot;
+  private static List<IntVec3>? _vanillaAtfTempDest;
+  private static List<IntVec3>? _vanillaAtfTempSource;
+  private static List<IntVec3>? _vanillaVerbTempLeanSources;
+  private static List<IntVec3>? _vanillaVerbTempDest;
+  private static List<IntVec3>? _vanillaSluTempSource;
+  private static List<IntVec3>? _vanillaSluTempDest;
+  private static List<IntVec3>? _vanillaGenSightTmpCells;
+  private static List<VerbEntry>? _vanillaMvMeleeVerbs;
+  private static List<Verb>? _vanillaMvVerbsToAdd;
+  private static List<VerbSelectionCategory>? _vanillaMvVerbCategories;
+  private static List<float>? _vanillaMvInitialWeights;
+  private static List<Pawn>? _vanillaSruTmpSpouses;
+  private static List<DirectPawnRelation>? _vanillaSruTmpLoveRelations;
+  private static List<Pawn>? _vanillaSruTmpLoveClusterPawns;
+  private static Stack<Pawn>? _vanillaSruTmpStack;
+  private static List<DirectPawnRelation>? _vanillaLpruTmpExistingPartners;
+  private static List<IntVec3>? _vanillaBedTmpInteractionCells;
+  private static List<Hediff>? _vanillaTendTmpHediffs;
+  private static List<Hediff>? _vanillaTendTmpHediffsToTend;
+  private static List<Pair<Hediff, float>>? _vanillaTendTmpHediffsWithPriority;
+
+  private static FieldInfo? _preceptTmpThoughtsField;
+  private static AccessTools.FieldRef<Precept, List<Thought_Situational>>?
+    _preceptTmpThoughtsRef;
+
+  // Per-worker thread-local scratch buffers (zero contention).
+  [ThreadStatic]
+  private static List<Hediff>? _workerTmpHediffs;
+  [ThreadStatic]
+  private static HashSet<Hediff>? _workerTmpRemovedHediffs;
+  [ThreadStatic]
+  private static List<BodyPartRecord>? _workerHsTmpInjuredParts;
+  [ThreadStatic]
+  private static List<BodyPartRecord>? _workerHsTmpNaturallyHealing;
+  [ThreadStatic]
+  private static List<Thought>? _workerThTmpThoughts;
+  [ThreadStatic]
+  private static List<Thought>? _workerThTmpTotalMood;
+  [ThreadStatic]
+  private static List<ISocialThought>? _workerThTmpSocial;
+  [ThreadStatic]
+  private static List<ISocialThought>? _workerThTmpTotalOpinion;
+  [ThreadStatic]
+  private static List<IAttackTarget>? _workerAtfTmpTargets;
+  [ThreadStatic]
+  private static List<Pair<IAttackTarget, float>>? _workerAtfAvailShooting;
+  [ThreadStatic]
+  private static List<float>? _workerAtfTmpScores;
+  [ThreadStatic]
+  private static List<bool>? _workerAtfTmpCanShoot;
+  [ThreadStatic]
+  private static List<IntVec3>? _workerAtfTempDest;
+  [ThreadStatic]
+  private static List<IntVec3>? _workerAtfTempSource;
+  [ThreadStatic]
+  private static List<IntVec3>? _workerVerbTempLeanSources;
+  [ThreadStatic]
+  private static List<IntVec3>? _workerVerbTempDest;
+  [ThreadStatic]
+  private static List<IntVec3>? _workerSluTempSource;
+  [ThreadStatic]
+  private static List<IntVec3>? _workerSluTempDest;
+  [ThreadStatic]
+  private static List<IntVec3>? _workerGenSightTmpCells;
+  [ThreadStatic]
+  private static List<VerbEntry>? _workerMvMeleeVerbs;
+  [ThreadStatic]
+  private static List<Verb>? _workerMvVerbsToAdd;
+  [ThreadStatic]
+  private static List<VerbSelectionCategory>? _workerMvVerbCategories;
+  [ThreadStatic]
+  private static List<float>? _workerMvInitialWeights;
+  [ThreadStatic]
+  private static List<Pawn>? _workerSruTmpSpouses;
+  [ThreadStatic]
+  private static List<DirectPawnRelation>? _workerSruTmpLoveRelations;
+  [ThreadStatic]
+  private static List<Pawn>? _workerSruTmpLoveClusterPawns;
+  [ThreadStatic]
+  private static Stack<Pawn>? _workerSruTmpStack;
+  [ThreadStatic]
+  private static List<DirectPawnRelation>? _workerLpruTmpExistingPartners;
+  [ThreadStatic]
+  private static List<IntVec3>? _workerBedTmpInteractionCells;
+  [ThreadStatic]
+  private static List<Hediff>? _workerTendTmpHediffs;
+  [ThreadStatic]
+  private static List<Hediff>? _workerTendTmpHediffsToTend;
+  [ThreadStatic]
+  private static List<Pair<Hediff, float>>? _workerTendTmpHediffsWithPriority;
+  [ThreadStatic]
+  private static List<Thought_Situational>? _workerPreceptTmpThoughts;
+
+  private static int PatchAllScratchBuffers(Harmony harmony) {
+    // Bind every static scratch field up front, then publish a single
+    // immutable FrozenDictionary before applying any transpiler.
+    var builder = new Dictionary<FieldInfo, MethodInfo>(36);
+
+    Type healthTracker = typeof(Pawn_HealthTracker);
+    BindRequiredScratch<List<Hediff>>(
+      healthTracker, "tmpHediffs", ref _vanillaTmpHediffs,
+      nameof(GetTmpHediffs), builder);
+    BindRequiredScratch<HashSet<Hediff>>(
+      healthTracker, "tmpRemovedHediffs", ref _vanillaTmpRemovedHediffs,
+      nameof(GetTmpRemovedHediffs), builder);
+
+    Type hs = typeof(HediffSet);
+    TryBindScratch<List<BodyPartRecord>>(
+      hs, "tmpInjuredParts", ref _vanillaHsTmpInjuredParts,
+      nameof(GetHsTmpInjuredParts), builder);
+    TryBindScratch<List<BodyPartRecord>>(
+      hs, "tmpNaturallyHealingInjuredParts",
+      ref _vanillaHsTmpNaturallyHealing,
+      nameof(GetHsTmpNaturallyHealing), builder);
+
+    Type th = typeof(ThoughtHandler);
+    TryBindScratch<List<Thought>>(
+      th, "tmpThoughts", ref _vanillaThTmpThoughts,
+      nameof(GetThTmpThoughts), builder);
+    TryBindScratch<List<Thought>>(
+      th, "tmpTotalMoodOffsetThoughts", ref _vanillaThTmpTotalMood,
+      nameof(GetThTmpTotalMood), builder);
+    TryBindScratch<List<ISocialThought>>(
+      th, "tmpSocialThoughts", ref _vanillaThTmpSocial,
+      nameof(GetThTmpSocial), builder);
+    TryBindScratch<List<ISocialThought>>(
+      th, "tmpTotalOpinionOffsetThoughts", ref _vanillaThTmpTotalOpinion,
+      nameof(GetThTmpTotalOpinion), builder);
+
+    Type sru = typeof(SpouseRelationUtility);
+    TryBindScratch<List<Pawn>>(
+      sru, "tmpSpouses", ref _vanillaSruTmpSpouses,
+      nameof(GetSruTmpSpouses), builder);
+    TryBindScratch<List<DirectPawnRelation>>(
+      sru, "tmpLoveRelations", ref _vanillaSruTmpLoveRelations,
+      nameof(GetSruTmpLoveRelations), builder);
+    TryBindScratch<List<Pawn>>(
+      sru, "tmpLoveClusterPawns", ref _vanillaSruTmpLoveClusterPawns,
+      nameof(GetSruTmpLoveClusterPawns), builder);
+    TryBindScratch<Stack<Pawn>>(
+      sru, "tmpStack", ref _vanillaSruTmpStack,
+      nameof(GetSruTmpStack), builder);
+
+    Type lpru = typeof(LovePartnerRelationUtility);
+    TryBindScratch<List<DirectPawnRelation>>(
+      lpru, "tmpExistingLovePartners", ref _vanillaLpruTmpExistingPartners,
+      nameof(GetLpruTmpExistingPartners), builder);
+
+    Type atf = typeof(AttackTargetFinder);
+    TryBindScratch<List<IAttackTarget>>(
+      atf, "tmpTargets", ref _vanillaAtfTmpTargets,
+      nameof(GetAtfTmpTargets), builder);
+    TryBindScratch<List<Pair<IAttackTarget, float>>>(
+      atf, "availableShootingTargets", ref _vanillaAtfAvailShooting,
+      nameof(GetAtfAvailShooting), builder);
+    TryBindScratch<List<float>>(
+      atf, "tmpTargetScores", ref _vanillaAtfTmpScores,
+      nameof(GetAtfTmpScores), builder);
+    TryBindScratch<List<bool>>(
+      atf, "tmpCanShootAtTarget", ref _vanillaAtfTmpCanShoot,
+      nameof(GetAtfTmpCanShoot), builder);
+    TryBindScratch<List<IntVec3>>(
+      atf, "tempDestList", ref _vanillaAtfTempDest,
+      nameof(GetAtfTempDest), builder);
+    TryBindScratch<List<IntVec3>>(
+      atf, "tempSourceList", ref _vanillaAtfTempSource,
+      nameof(GetAtfTempSource), builder);
+
+    Type verb = typeof(Verb);
+    TryBindScratch<List<IntVec3>>(
+      verb, "tempLeanShootSources", ref _vanillaVerbTempLeanSources,
+      nameof(GetVerbTempLeanSources), builder);
+    TryBindScratch<List<IntVec3>>(
+      verb, "tempDestList", ref _vanillaVerbTempDest,
+      nameof(GetVerbTempDest), builder);
+
+    Type slu = typeof(ShootLeanUtility);
+    TryBindScratch<List<IntVec3>>(
+      slu, "tempSourceList", ref _vanillaSluTempSource,
+      nameof(GetSluTempSource), builder);
+    TryBindScratch<List<IntVec3>>(
+      slu, "tempDestList", ref _vanillaSluTempDest,
+      nameof(GetSluTempDest), builder);
+
+    Type gs = typeof(GenSight);
+    TryBindScratch<List<IntVec3>>(
+      gs, "tmpCells", ref _vanillaGenSightTmpCells,
+      nameof(GetGenSightTmpCells), builder);
+
+    Type mv = typeof(Pawn_MeleeVerbs);
+    TryBindScratch<List<VerbEntry>>(
+      mv, "meleeVerbs", ref _vanillaMvMeleeVerbs,
+      nameof(GetMvMeleeVerbs), builder);
+    TryBindScratch<List<Verb>>(
+      mv, "verbsToAdd", ref _vanillaMvVerbsToAdd,
+      nameof(GetMvVerbsToAdd), builder);
+    TryBindScratch<List<VerbSelectionCategory>>(
+      mv, "verbCategories", ref _vanillaMvVerbCategories,
+      nameof(GetMvVerbCategories), builder);
+    TryBindScratch<List<float>>(
+      mv, "initialWeights", ref _vanillaMvInitialWeights,
+      nameof(GetMvInitialWeights), builder);
+
+    Type bed = typeof(Building_Bed);
+    TryBindScratch<List<IntVec3>>(
+      bed, "tmpOrderedInteractionCells", ref _vanillaBedTmpInteractionCells,
+      nameof(GetBedTmpInteractionCells), builder);
+
+    Type tend = typeof(TendUtility);
+    TryBindScratch<List<Hediff>>(
+      tend, "tmpHediffs", ref _vanillaTendTmpHediffs,
+      nameof(GetTendTmpHediffs), builder);
+    TryBindScratch<List<Hediff>>(
+      tend, "tmpHediffsToTend", ref _vanillaTendTmpHediffsToTend,
+      nameof(GetTendTmpHediffsToTend), builder);
+    TryBindScratch<List<Pair<Hediff, float>>>(
+      tend, "tmpHediffsWithTendPriority",
+      ref _vanillaTendTmpHediffsWithPriority,
+      nameof(GetTendTmpHediffsWithPriority), builder);
+
+    Volatile.Write(ref _scratchFieldMap, builder.ToFrozenDictionary());
+
+    Type patch = typeof(ParallelHazardGuards);
+    int count = 0;
+
+    // HealthTracker methods require at least one replacement to succeed.
+    count += HarmonyPatchHelper.PatchRequired(
+      harmony, healthTracker, nameof(Pawn_HealthTracker.HealthTick),
+      Type.EmptyTypes, patch,
+      transpiler: nameof(TranspileRequiredStaticScratchFields));
+    count += HarmonyPatchHelper.PatchOptional(
+      harmony, healthTracker, nameof(Pawn_HealthTracker.HealthTickInterval),
+      new[] { typeof(int) }, patch,
+      transpiler: nameof(TranspileRequiredStaticScratchFields));
+    count += HarmonyPatchHelper.PatchRequired(
+      harmony, healthTracker, nameof(Pawn_HealthTracker.RemoveHediff),
+      new[] { typeof(Hediff) }, patch,
+      transpiler: nameof(TranspileRequiredStaticScratchFields));
+
+    // Exact-signature scratch-buffer targets
+    count += PatchScratchMethods(
+      harmony,
+      (hs, nameof(HediffSet.GetInjuredParts), Type.EmptyTypes),
+      (hs, nameof(HediffSet.GetNaturallyHealingInjuredParts),
+        Type.EmptyTypes),
+      (th, nameof(ThoughtHandler.MoodOffsetOfGroup),
+        new[] { typeof(Thought) }),
+      (th, nameof(ThoughtHandler.TotalMoodOffset), Type.EmptyTypes),
+      (th, nameof(ThoughtHandler.OpinionOffsetOfGroup),
+        new[] { typeof(ISocialThought), typeof(Pawn) }),
+      (th, nameof(ThoughtHandler.TotalOpinionOffset),
+        new[] { typeof(Pawn) }),
+      (atf, nameof(AttackTargetFinder.BestAttackTarget), null),
+      (atf, "GetAvailableShootingTargetsByScore", null),
+      (atf, nameof(AttackTargetFinder.CanSee), null),
+      (verb, nameof(Verb.TryFindShootLineFromTo), null),
+      (verb, "CanHitFromCellIgnoringRange", null),
+      (slu, nameof(ShootLeanUtility.CellCanSeeCell), null),
+      (gs, nameof(GenSight.BresenhamCellsBetween),
+        new[] { typeof(int), typeof(int), typeof(int), typeof(int) }),
+      (mv, "GetUpdatedAvailableVerbsList", new[] { typeof(bool) }));
+
+    // Overload-wide scratch-buffer targets
+    count += PatchAllScratchOverloads(
+      harmony, sru, nameof(SpouseRelationUtility.GetSpouses));
+    count += PatchAllScratchOverloads(
+      harmony, sru, nameof(SpouseRelationUtility.GetLoveRelations));
+    count += PatchAllScratchOverloads(
+      harmony, sru, nameof(SpouseRelationUtility.GetLoveCluster));
+    count += PatchAllScratchOverloads(
+      harmony, lpru, nameof(LovePartnerRelationUtility.ExistingLovePartners));
+    count += PatchAllScratchOverloads(
+      harmony, bed, "FindPreferredInteractionCell");
+    count += PatchAllScratchOverloads(
+      harmony, tend, nameof(TendUtility.SortByTendPriority));
+    count += PatchAllScratchOverloads(
+      harmony, tend,
+      nameof(TendUtility.GetOptimalHediffsToTendWithSingleTreatment));
+    count += PatchAllScratchOverloads(
+      harmony, tend, nameof(TendUtility.DoTend));
+
+    // Instance scratch field on Precept
+    count += PatchPreceptTmpThoughtsSafety(harmony);
+
+    return count;
+  }
+
+  private static void ClearWorkerScratchBuffers() {
+    ClearList(_workerTmpHediffs);
+    if (_workerTmpRemovedHediffs != null &&
+        _workerTmpRemovedHediffs.Count > 0) {
+      _workerTmpRemovedHediffs.Clear();
+    }
+    ClearList(_workerHsTmpInjuredParts);
+    ClearList(_workerHsTmpNaturallyHealing);
+    ClearList(_workerThTmpThoughts);
+    ClearList(_workerThTmpTotalMood);
+    ClearList(_workerThTmpSocial);
+    ClearList(_workerThTmpTotalOpinion);
+    ClearList(_workerAtfTmpTargets);
+    ClearList(_workerAtfAvailShooting);
+    ClearList(_workerMvMeleeVerbs);
+    ClearList(_workerMvVerbsToAdd);
+    ClearList(_workerSruTmpSpouses);
+    ClearList(_workerSruTmpLoveRelations);
+    ClearList(_workerSruTmpLoveClusterPawns);
+    if (_workerSruTmpStack != null && _workerSruTmpStack.Count > 0) {
+      _workerSruTmpStack.Clear();
+    }
+    ClearList(_workerLpruTmpExistingPartners);
+    ClearList(_workerBedTmpInteractionCells);
+    ClearList(_workerTendTmpHediffs);
+    ClearList(_workerTendTmpHediffsToTend);
+    ClearList(_workerTendTmpHediffsWithPriority);
+    ClearList(_workerPreceptTmpThoughts);
+  }
+
+  private static void ClearList<T>(List<T>? list) {
+    if (list != null && list.Count > 0) {
+      list.Clear();
+    }
+  }
+
+  private static void BindRequiredScratch<T>(
+    Type ownerType,
+    string fieldName,
+    ref T? vanillaSlot,
+    string getterName,
+    Dictionary<FieldInfo, MethodInfo> map)
+    where T : class {
+    FieldInfo field = AccessTools.Field(ownerType, fieldName)
+      ?? throw new MissingFieldException(ownerType.FullName, fieldName);
+    vanillaSlot = field.GetValue(null) as T
+      ?? throw new InvalidOperationException(
+        $"{ownerType.Name}.{fieldName} is null or unexpected type.");
+    map[field] = HarmonyPatchHelper.RequireMethod(
+      typeof(ParallelHazardGuards), getterName);
+  }
+
+  private static void TryBindScratch<T>(
+    Type ownerType,
+    string fieldName,
+    ref T? vanillaSlot,
+    string getterName,
+    Dictionary<FieldInfo, MethodInfo> map)
+    where T : class {
+    FieldInfo? field = AccessTools.Field(ownerType, fieldName);
+    if (field == null || field.GetValue(null) is not T vanilla) {
+      return;
+    }
+    vanillaSlot = vanilla;
+    map[field] = HarmonyPatchHelper.RequireMethod(
+      typeof(ParallelHazardGuards), getterName);
+  }
+
+  private static int PatchScratchMethods(
+    Harmony harmony,
+    params (Type Target, string Name, Type[]? Args)[] targets) {
+    Type patch = typeof(ParallelHazardGuards);
+    int count = 0;
+    for (int i = 0; i < targets.Length; i++) {
+      var (target, name, args) = targets[i];
+      count += HarmonyPatchHelper.PatchOptional(
+        harmony, target, name, args, patch,
+        transpiler: nameof(TranspileStaticScratchFields));
+    }
+    return count;
+  }
+
+  private static int PatchAllScratchOverloads(
+    Harmony harmony,
+    Type target,
+    string name) {
+    return HarmonyPatchHelper.PatchAllOverloads(
+      harmony, target, name, typeof(ParallelHazardGuards),
+      transpiler: nameof(TranspileStaticScratchFields));
+  }
+
+  private static IEnumerable<CodeInstruction>
+    TranspileRequiredStaticScratchFields(
+      IEnumerable<CodeInstruction> instructions,
+      MethodBase original) {
+    FrozenDictionary<FieldInfo, MethodInfo> map =
+      Volatile.Read(ref _scratchFieldMap);
+    int replaced = 0;
+    foreach (CodeInstruction instr in instructions) {
+      if (instr.opcode == OpCodes.Ldsfld &&
+          instr.operand is FieldInfo field &&
+          map.TryGetValue(field, out MethodInfo? getter)) {
+        replaced++;
+        yield return new CodeInstruction(OpCodes.Call, getter) {
+          labels = instr.labels,
+          blocks = instr.blocks
+        };
+        continue;
+      }
+      yield return instr;
+    }
+    if (replaced == 0) {
+      throw new InvalidOperationException(
+        "No static scratch field loads found in " +
+        $"{original.DeclaringType?.FullName}.{original.Name}.");
+    }
+  }
+
+  private static IEnumerable<CodeInstruction> TranspileStaticScratchFields(
+    IEnumerable<CodeInstruction> instructions) {
+    FrozenDictionary<FieldInfo, MethodInfo> map =
+      Volatile.Read(ref _scratchFieldMap);
+    foreach (CodeInstruction instr in instructions) {
+      if (instr.opcode == OpCodes.Ldsfld &&
+          instr.operand is FieldInfo field &&
+          map.TryGetValue(field, out MethodInfo? getter)) {
+        yield return new CodeInstruction(OpCodes.Call, getter) {
+          labels = instr.labels,
+          blocks = instr.blocks
+        };
+        continue;
+      }
+      yield return instr;
+    }
+  }
+
+  // ---- Precept.tmpSituationalThoughts (shared across Ideo members) ----
+
+  private static int PatchPreceptTmpThoughtsSafety(Harmony harmony) {
+    FieldInfo? field = AccessTools.Field(
+      typeof(Precept), "tmpSituationalThoughts");
+    if (field == null) {
+      return 0;
+    }
+    _preceptTmpThoughtsField = field;
+    _preceptTmpThoughtsRef =
+      AccessTools.FieldRefAccess<Precept, List<Thought_Situational>>(
+        "tmpSituationalThoughts");
+
+    Type[] types = {
+      typeof(Precept),
+      typeof(Precept_Building),
+      typeof(Precept_Role)
+    };
+    int count = 0;
+    for (int i = 0; i < types.Length; i++) {
+      count += HarmonyPatchHelper.PatchAllOverloads(
+        harmony,
+        types[i],
+        nameof(Precept.SituationThoughtsToAdd),
+        typeof(ParallelHazardGuards),
+        transpiler: nameof(TranspilePreceptTmpThoughts));
+    }
+    return count;
+  }
+
+  private static IEnumerable<CodeInstruction> TranspilePreceptTmpThoughts(
+    IEnumerable<CodeInstruction> instructions) {
+    FieldInfo field = _preceptTmpThoughtsField!;
+    MethodInfo getter = HarmonyPatchHelper.RequireMethod(
+      typeof(ParallelHazardGuards), nameof(GetPreceptTmpThoughts));
+    foreach (CodeInstruction instr in instructions) {
+      if (instr.opcode == OpCodes.Ldfld && Equals(instr.operand, field)) {
+        yield return new CodeInstruction(OpCodes.Call, getter) {
+          labels = instr.labels,
+          blocks = instr.blocks
+        };
+        continue;
+      }
+      yield return instr;
+    }
+  }
+
+  private static List<Thought_Situational> GetPreceptTmpThoughts(
+    Precept instance) =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerPreceptTmpThoughts ??= new List<Thought_Situational>())
+      : _preceptTmpThoughtsRef!(instance);
+
+  // ---- TLS scratch getters ----
+
+  private static List<Hediff> GetTmpHediffs() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerTmpHediffs ??= new List<Hediff>())
+      : _vanillaTmpHediffs!;
+
+  private static HashSet<Hediff> GetTmpRemovedHediffs() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerTmpRemovedHediffs ??= new HashSet<Hediff>())
+      : _vanillaTmpRemovedHediffs!;
+
+  private static List<BodyPartRecord> GetHsTmpInjuredParts() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerHsTmpInjuredParts ??= new List<BodyPartRecord>())
+      : _vanillaHsTmpInjuredParts!;
+
+  private static List<BodyPartRecord> GetHsTmpNaturallyHealing() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerHsTmpNaturallyHealing ??= new List<BodyPartRecord>())
+      : _vanillaHsTmpNaturallyHealing!;
+
+  private static List<Thought> GetThTmpThoughts() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerThTmpThoughts ??= new List<Thought>())
+      : _vanillaThTmpThoughts!;
+
+  private static List<Thought> GetThTmpTotalMood() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerThTmpTotalMood ??= new List<Thought>())
+      : _vanillaThTmpTotalMood!;
+
+  private static List<ISocialThought> GetThTmpSocial() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerThTmpSocial ??= new List<ISocialThought>())
+      : _vanillaThTmpSocial!;
+
+  private static List<ISocialThought> GetThTmpTotalOpinion() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerThTmpTotalOpinion ??= new List<ISocialThought>())
+      : _vanillaThTmpTotalOpinion!;
+
+  private static List<Pawn> GetSruTmpSpouses() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerSruTmpSpouses ??= new List<Pawn>())
+      : _vanillaSruTmpSpouses!;
+
+  private static List<DirectPawnRelation> GetSruTmpLoveRelations() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerSruTmpLoveRelations ??= new List<DirectPawnRelation>())
+      : _vanillaSruTmpLoveRelations!;
+
+  private static List<Pawn> GetSruTmpLoveClusterPawns() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerSruTmpLoveClusterPawns ??= new List<Pawn>())
+      : _vanillaSruTmpLoveClusterPawns!;
+
+  private static Stack<Pawn> GetSruTmpStack() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerSruTmpStack ??= new Stack<Pawn>())
+      : _vanillaSruTmpStack!;
+
+  private static List<DirectPawnRelation> GetLpruTmpExistingPartners() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerLpruTmpExistingPartners ??= new List<DirectPawnRelation>())
+      : _vanillaLpruTmpExistingPartners!;
+
+  private static List<IAttackTarget> GetAtfTmpTargets() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerAtfTmpTargets ??= new List<IAttackTarget>())
+      : _vanillaAtfTmpTargets!;
+
+  private static List<Pair<IAttackTarget, float>> GetAtfAvailShooting() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerAtfAvailShooting ??= new List<Pair<IAttackTarget, float>>())
+      : _vanillaAtfAvailShooting!;
+
+  private static List<float> GetAtfTmpScores() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerAtfTmpScores ??= new List<float>())
+      : _vanillaAtfTmpScores!;
+
+  private static List<bool> GetAtfTmpCanShoot() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerAtfTmpCanShoot ??= new List<bool>())
+      : _vanillaAtfTmpCanShoot!;
+
+  private static List<IntVec3> GetAtfTempDest() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerAtfTempDest ??= new List<IntVec3>())
+      : _vanillaAtfTempDest!;
+
+  private static List<IntVec3> GetAtfTempSource() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerAtfTempSource ??= new List<IntVec3>())
+      : _vanillaAtfTempSource!;
+
+  private static List<IntVec3> GetVerbTempLeanSources() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerVerbTempLeanSources ??= new List<IntVec3>())
+      : _vanillaVerbTempLeanSources!;
+
+  private static List<IntVec3> GetVerbTempDest() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerVerbTempDest ??= new List<IntVec3>())
+      : _vanillaVerbTempDest!;
+
+  private static List<IntVec3> GetSluTempSource() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerSluTempSource ??= new List<IntVec3>())
+      : _vanillaSluTempSource!;
+
+  private static List<IntVec3> GetSluTempDest() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerSluTempDest ??= new List<IntVec3>())
+      : _vanillaSluTempDest!;
+
+  private static List<IntVec3> GetGenSightTmpCells() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerGenSightTmpCells ??= new List<IntVec3>())
+      : _vanillaGenSightTmpCells!;
+
+  private static List<VerbEntry> GetMvMeleeVerbs() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerMvMeleeVerbs ??= new List<VerbEntry>())
+      : _vanillaMvMeleeVerbs!;
+
+  private static List<Verb> GetMvVerbsToAdd() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerMvVerbsToAdd ??= new List<Verb>())
+      : _vanillaMvVerbsToAdd!;
+
+  private static List<VerbSelectionCategory> GetMvVerbCategories() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerMvVerbCategories ??= new List<VerbSelectionCategory>())
+      : _vanillaMvVerbCategories!;
+
+  private static List<float> GetMvInitialWeights() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerMvInitialWeights ??= new List<float>())
+      : _vanillaMvInitialWeights!;
+
+  private static List<IntVec3> GetBedTmpInteractionCells() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerBedTmpInteractionCells ??= new List<IntVec3>())
+      : _vanillaBedTmpInteractionCells!;
+
+  private static List<Hediff> GetTendTmpHediffs() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerTendTmpHediffs ??= new List<Hediff>())
+      : _vanillaTendTmpHediffs!;
+
+  private static List<Hediff> GetTendTmpHediffsToTend() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerTendTmpHediffsToTend ??= new List<Hediff>())
+      : _vanillaTendTmpHediffsToTend!;
+
+  private static List<Pair<Hediff, float>> GetTendTmpHediffsWithPriority() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerTendTmpHediffsWithPriority ??=
+        new List<Pair<Hediff, float>>())
+      : _vanillaTendTmpHediffsWithPriority!;
+}
