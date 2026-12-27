@@ -81,7 +81,47 @@ internal static partial class ParallelHazardGuards {
     count += PatchRegionTopologyAndDangerSafety(harmony);
     count += PatchRegionTraverserTls(harmony);
     count += PatchReachabilityTls(harmony);
+    count += PatchStaticAiFindersSafety(harmony);
     count += PatchOptimisticJobTracker(harmony);
+    return count;
+  }
+
+  // ---- Static-state AI finders / JobGivers / WorkGivers ----
+
+  private static int PatchStaticAiFindersSafety(Harmony harmony) {
+    int count = 0;
+
+    // CastPositionFinder stores 16 mutable static search fields (req, verb,
+    // bestSpot, etc.) and mutates Region.mark via MarkRegionsBFS. Use
+    // First/Last wrapping so foreign prefixes (e.g. VEF) remain intact.
+    count += PatchWrappedSimulationLock(
+      harmony,
+      typeof(CastPositionFinder),
+      nameof(CastPositionFinder.TryFindCastPosition),
+      new[] { typeof(CastPositionRequest), typeof(IntVec3).MakeByRefType() });
+
+    // WorkGiver_ConstructDeliverResources mutates static resourcesAvailable,
+    // missingResources, noReachableResourceCache, and its tick stamp.
+    count += PatchAllWrappedSimulationLock(
+      harmony,
+      typeof(WorkGiver_ConstructDeliverResources),
+      "ResourceDeliverJobFor");
+
+    // JobGiver_SeekSafeTemperature mutates static tmpWorkingCellList.
+    count += PatchAllWrappedSimulationLock(
+      harmony,
+      typeof(JobGiver_SeekSafeTemperature),
+      nameof(JobGiver_SeekSafeTemperature.TryGetAllowedCellInRegion));
+
+    // JobGiver_OptimizeApparel mutates static wornApparelScores,
+    // tmpApparelList, tmpQueueDye, tmpQueueApparel, and tmpApparelToRecolor.
+    count += PatchAllWrappedSimulationLock(
+      harmony, typeof(JobGiver_OptimizeApparel), "TryGiveJob");
+    count += PatchAllWrappedSimulationLock(
+      harmony,
+      typeof(JobGiver_OptimizeApparel),
+      nameof(JobGiver_OptimizeApparel.TryCreateRecolorJob));
+
     return count;
   }
 
