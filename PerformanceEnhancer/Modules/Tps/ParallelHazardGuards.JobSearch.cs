@@ -136,6 +136,60 @@ internal static partial class ParallelHazardGuards {
       nameof(EnterPortalUtility.HasJobOnPortal),
       nameof(EnterPortalUtility.FindThingToLoad));
 
+    // Additional JobGivers / WorkGivers with mutable static scratch
+    // collections identified in RimWorld 1.7 Assembly-CSharp.dll.
+    count += PatchAllWrappedSimulationLock(
+      harmony, typeof(JobGiver_AICastAnimalWarcall), "TryGiveJob");
+    count += PatchAllWrappedSimulationLock(
+      harmony, typeof(JobGiver_AIJumpEscapeEnemies), "TryGiveJob");
+    count += PatchAllWrappedSimulationLock(
+      harmony, typeof(JobGiver_AIResurrectTarget), "TryGiveJob");
+    count += PatchAllWrappedSimulationLock(
+      harmony, typeof(JobGiver_AITrashBuildingsDistant), "TryGiveJob");
+    count += PatchAllWrappedSimulationLock(
+      harmony,
+      typeof(JobGiver_ConfigurableHostilityResponse),
+      "TryGetAttackNearbyEnemyJob");
+    count += PatchAllWrappedSimulationLock(
+      harmony, typeof(JobGiver_EnterTransporter), "TryGiveJob");
+    count += PatchAllWrappedSimulationLock(
+      harmony, typeof(JobGiver_FindOxygen), "TryGiveJob");
+    Type? fireSpree = AccessTools.TypeByName(
+      "RimWorld.JobGiver_FireStartingSpree");
+    if (fireSpree != null) {
+      count += PatchAllWrappedSimulationLock(harmony, fireSpree, "TryGiveJob");
+    }
+    count += PatchAllWrappedSimulationLock(
+      harmony, typeof(JobGiver_FleeAllPawns), "TryGiveJob");
+    count += PatchAllWrappedSimulationLock(
+      harmony, typeof(JobGiver_Learn), "TryGiveJob");
+    count += PatchAllWrappedSimulationLock(
+      harmony, typeof(JobGiver_LoadTransporters), "TryGiveJob");
+    count += PatchAllWrappedSimulationLock(
+      harmony, typeof(JobGiver_NociosphereSkip), "TryGiveJob");
+    count += PatchAllWrappedSimulationLock(
+      harmony, typeof(JobGiver_SatifyChemicalDependency), "TryGiveJob");
+    count += PatchAllWrappedSimulationLock(
+      harmony, typeof(JobGiver_SatisfyChemicalNeed), "TryGiveJob");
+    count += PatchAllWrappedSimulationLock(
+      harmony,
+      typeof(JobGiver_WanderInRoofedCellsInPen),
+      "GetWanderRoot");
+    count += PatchAllWrappedSimulationLock(
+      harmony,
+      typeof(WorkGiver_FeedBabyManually),
+      "AutoBreastfeederAvailable");
+    count += PatchMethodsWrappedSimulationLock(
+      harmony,
+      typeof(WorkGiver_PaintBuilding),
+      nameof(WorkGiver_PaintBuilding.HasJobOnThing),
+      nameof(WorkGiver_PaintBuilding.JobOnThing));
+    count += PatchMethodsWrappedSimulationLock(
+      harmony,
+      typeof(WorkGiver_PaintFloor),
+      nameof(WorkGiver_PaintFloor.HasJobOnCell),
+      nameof(WorkGiver_PaintFloor.JobOnCell));
+
     return count;
   }
 

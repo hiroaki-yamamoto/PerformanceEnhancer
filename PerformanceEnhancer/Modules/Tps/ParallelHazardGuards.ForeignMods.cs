@@ -177,10 +177,8 @@ internal static partial class ParallelHazardGuards {
     }
 
     int count = 0;
-    count += PatchAllWrappedSimulationLock(
-      harmony,
-      typeof(JobGiver_ConfigurableHostilityResponse),
-      "TryGetAttackNearbyEnemyJob");
+    // Note: JobGiver_ConfigurableHostilityResponse.TryGetAttackNearbyEnemyJob
+    // is already wrapped unconditionally in PatchStaticAiFindersSafety.
     count += PatchAllWrappedSimulationLock(
       harmony,
       typeof(JobDriver_Wait),

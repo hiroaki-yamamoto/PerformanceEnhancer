@@ -74,6 +74,8 @@ internal static partial class ParallelHazardGuards {
   private static List<ThingDefCount>? _vanillaInvTmpItemsToKeep;
   private static List<ThinkNode>? _vanillaPrioritySorterWorking;
   private static List<ThinkNode>? _vanillaThinkNodeRandomTemp;
+  private static FieldInfo? _growerWantedPlantDefField;
+  private static AccessTools.FieldRef<ThingDef?>? _growerWantedPlantDefRef;
 
   private static AccessTools.FieldRef<Precept, List<Thought_Situational>>?
     _preceptTmpThoughtsRef;
@@ -181,6 +183,8 @@ internal static partial class ParallelHazardGuards {
   private static List<ThinkNode>? _workerPrioritySorterWorking;
   [ThreadStatic]
   private static List<ThinkNode>? _workerThinkNodeRandomTemp;
+  [ThreadStatic]
+  private static ThingDef? _workerWantedPlantDef;
 
   private static int PatchAllScratchBuffers(Harmony harmony) {
     // Bind every static scratch field up front, then publish a single
@@ -486,6 +490,12 @@ internal static partial class ParallelHazardGuards {
     // Instance scratch fields shared across pawns on a map or ideo
     count += PatchInstanceScratchBuffers(harmony);
 
+    // WorkGiver_Grower.wantedPlantDef is a mutable static ThingDef shared
+    // across all growers (iterator + Sow + Harvest). Isolate it per worker
+    // thread lock-free so concurrent growers never hit NRE or sow the wrong
+    // crop, while preserving OmniCrafter's GrowerSow transpiler.
+    count += PatchWorkGiverGrowerWantedPlantDef(harmony);
+
     // Re-entrant ThinkNode scratch lists (sub-nodes may recurse into
     // another ThinkNode_PrioritySorter or ThinkNode_Random on the same
     // worker thread, so push/pop a pooled list per call frame).
@@ -564,6 +574,7 @@ internal static partial class ParallelHazardGuards {
     ClearList(_workerApparelTmpApparel);
     ClearList(_workerInvTmpThingList);
     ClearList(_workerInvTmpItemsToKeep);
+    _workerWantedPlantDef = null;
   }
 
   private static void ClearList<T>(List<T>? list) {
@@ -1079,6 +1090,100 @@ internal static partial class ParallelHazardGuards {
     if (current != null) {
       ThreadStaticLists<ThinkNode>.Return(current);
     }
+  }
+
+  // ---- WorkGiver_Grower.wantedPlantDef TLS isolation (lock-free) ----
+
+  private static int PatchWorkGiverGrowerWantedPlantDef(Harmony harmony) {
+    FieldInfo? field = AccessTools.Field(
+      typeof(WorkGiver_Grower), "wantedPlantDef");
+    if (field == null ||
+        !field.IsStatic ||
+        field.FieldType != typeof(ThingDef)) {
+      return 0;
+    }
+
+    _growerWantedPlantDefField = field;
+    _growerWantedPlantDefRef =
+      AccessTools.StaticFieldRefAccess<ThingDef?>(field);
+
+    var transpiler = new HarmonyMethod(
+      typeof(ParallelHazardGuards),
+      nameof(TranspileGrowerWantedPlantDef));
+    int count = 0;
+
+    // Iterator state machine for WorkGiver_Grower.PotentialWorkCellsGlobal.
+    Type[] nested = typeof(WorkGiver_Grower).GetNestedTypes(
+      BindingFlags.NonPublic | BindingFlags.Public);
+    for (int i = 0; i < nested.Length; i++) {
+      if (!nested[i].Name.Contains(
+          "PotentialWorkCellsGlobal", StringComparison.Ordinal)) {
+        continue;
+      }
+      foreach (MethodInfo m in AccessTools.GetDeclaredMethods(nested[i])) {
+        if (m.Name == "MoveNext") {
+          harmony.Patch(m, transpiler: transpiler);
+          count++;
+        }
+      }
+    }
+
+    count += HarmonyPatchHelper.PatchAllOverloads(
+      harmony, typeof(WorkGiver_GrowerHarvest),
+      nameof(WorkGiver_GrowerHarvest.HasJobOnCell),
+      typeof(ParallelHazardGuards),
+      transpiler: nameof(TranspileGrowerWantedPlantDef));
+    count += HarmonyPatchHelper.PatchAllOverloads(
+      harmony, typeof(WorkGiver_GrowerSow),
+      "ExtraRequirements",
+      typeof(ParallelHazardGuards),
+      transpiler: nameof(TranspileGrowerWantedPlantDef));
+    count += HarmonyPatchHelper.PatchAllOverloads(
+      harmony, typeof(WorkGiver_GrowerSow),
+      nameof(WorkGiver_GrowerSow.JobOnCell),
+      typeof(ParallelHazardGuards),
+      transpiler: nameof(TranspileGrowerWantedPlantDef));
+
+    return count;
+  }
+
+  private static IEnumerable<CodeInstruction> TranspileGrowerWantedPlantDef(
+    IEnumerable<CodeInstruction> instructions) {
+    FieldInfo field = _growerWantedPlantDefField!;
+    MethodInfo getter = HarmonyPatchHelper.RequireMethod(
+      typeof(ParallelHazardGuards), nameof(GetGrowerWantedPlantDef));
+    MethodInfo setter = HarmonyPatchHelper.RequireMethod(
+      typeof(ParallelHazardGuards), nameof(SetGrowerWantedPlantDef));
+    foreach (CodeInstruction instr in instructions) {
+      if (instr.opcode == OpCodes.Ldsfld && Equals(instr.operand, field)) {
+        yield return new CodeInstruction(OpCodes.Call, getter) {
+          labels = instr.labels,
+          blocks = instr.blocks
+        };
+        continue;
+      }
+      if (instr.opcode == OpCodes.Stsfld && Equals(instr.operand, field)) {
+        yield return new CodeInstruction(OpCodes.Call, setter) {
+          labels = instr.labels,
+          blocks = instr.blocks
+        };
+        continue;
+      }
+      yield return instr;
+    }
+  }
+
+  private static ThingDef? GetGrowerWantedPlantDef() =>
+    ParallelTickContext.IsWorkerThread
+      ? _workerWantedPlantDef
+      : _growerWantedPlantDefRef!();
+
+  private static void SetGrowerWantedPlantDef(ThingDef? def) {
+    if (ParallelTickContext.IsWorkerThread) {
+      _workerWantedPlantDef = def;
+      return;
+    }
+    _growerWantedPlantDefRef!() = def;
   }
 
   // ---- SimplePool<T> thread safety (non-thread-safe Queue<T>) ----
