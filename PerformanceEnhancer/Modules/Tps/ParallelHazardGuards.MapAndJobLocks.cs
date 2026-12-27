@@ -321,12 +321,11 @@ internal static partial class ParallelHazardGuards {
     count += PatchThingGridConcurrentSafety(harmony);
     count += PatchListerThingsConcurrentSafety(harmony);
 
-    // Region caches (instance cachedDangers / cachedBaseDesiredPlantsCount
-    // and static cachedSafeTemperatureRanges dictionaries).
+    // Region caches (DangerFor is TLS-memoized in JobSearch.cs; desired
+    // plant counts and static temperature range clear stay on Level 1).
     count += PatchMethodsWrappedSimulationLock(
       harmony,
       typeof(Region),
-      nameof(Region.DangerFor),
       nameof(Region.GetBaseDesiredPlantsCount),
       nameof(Region.ClearStaticData));
 
@@ -337,22 +336,10 @@ internal static partial class ParallelHazardGuards {
     // PawnPathPoolLock; see ParallelHazardGuards.PathFinding.cs).
     count += PatchPathFinderTaskParallelSafety(harmony);
 
-    // Reachability (per-map mutable BFS state)
+    // Reachability cache invalidations stay serialized; CanReach /
+    // CanReachMapEdge / CanReachUnfogged / RegionTraverser / GenClosest use
+    // thread-local BFS + leaf locks (see ParallelHazardGuards.JobSearch.cs).
     Type reach = typeof(Reachability);
-    count += PatchSimulationLock(
-      harmony, reach, nameof(Reachability.CanReach),
-      new[] {
-        typeof(IntVec3),
-        typeof(LocalTargetInfo),
-        typeof(PathEndMode),
-        typeof(TraverseParms)
-      });
-    count += PatchSimulationLock(
-      harmony, reach, nameof(Reachability.CanReachMapEdge),
-      new[] { typeof(IntVec3), typeof(TraverseParms) });
-    count += PatchSimulationLock(
-      harmony, reach, nameof(Reachability.CanReachUnfogged),
-      new[] { typeof(IntVec3), typeof(TraverseParms) });
     count += PatchSimulationLock(
       harmony, reach, nameof(Reachability.ClearCache), Type.EmptyTypes);
     count += PatchSimulationLock(
@@ -361,29 +348,6 @@ internal static partial class ParallelHazardGuards {
     count += PatchSimulationLock(
       harmony, reach, nameof(Reachability.ClearCacheForHostile),
       new[] { typeof(Thing) });
-
-    // RegionTraverser (static Queue<BFSWorker> and Region.closedIndex)
-    Type rt = typeof(RegionTraverser);
-    count += PatchSimulationLock(
-      harmony, rt, nameof(RegionTraverser.BreadthFirstTraverse),
-      new[] {
-        typeof(Region),
-        typeof(RegionEntryPredicate),
-        typeof(RegionProcessor),
-        typeof(int),
-        typeof(RegionType)
-      });
-    count += PatchSimulationLock(
-      harmony, rt, nameof(RegionTraverser.RecreateWorkers), Type.EmptyTypes);
-
-    // GenClosest (non-thread-safe SimplePool + live ListerThings scans)
-    count += PatchMethodsWrappedSimulationLock(
-      harmony,
-      typeof(GenClosest),
-      nameof(GenClosest.ClosestThingReachable),
-      nameof(GenClosest.RegionwiseBFSWorker),
-      nameof(GenClosest.ClosestThing_Global),
-      nameof(GenClosest.ClosestThing_Global_Reachable));
 
     // PawnPath.PeekNextCells(int, int) reuses a static List<IntVec3>.
     count += HarmonyPatchHelper.PatchOptional(
@@ -431,19 +395,12 @@ internal static partial class ParallelHazardGuards {
   private static int PatchJobAndResourceSafety(Harmony harmony) {
     int count = 0;
 
-    // Serialize job selection, transitions, and cleanup so singleton
-    // WorkGivers, CanReserve -> StartJob -> Reserve sequences, and foreign
-    // job-tracker hooks run atomically.
+    // Job commits, transitions, and cleanup run under SimulationLock.
+    // Optimistic search phases for TryFindAndStartJob / CheckForJobOverride
+    // are wired in ParallelHazardGuards.JobSearch.cs.
     Type jobTracker = typeof(Pawn_JobTracker);
-    count += PatchWrappedSimulationLock(
-      harmony, jobTracker, "TryFindAndStartJob", Type.EmptyTypes);
-    count += PatchWrappedSimulationLock(
-      harmony, jobTracker, nameof(Pawn_JobTracker.CheckForJobOverride),
-      new[] { typeof(float), typeof(bool) });
     count += PatchAllWrappedSimulationLock(
       harmony, jobTracker, nameof(Pawn_JobTracker.StartJob));
-    count += PatchAllWrappedSimulationLock(
-      harmony, jobTracker, "DetermineNextConstantThinkTreeJob");
     count += PatchAllWrappedSimulationLock(
       harmony, jobTracker, nameof(Pawn_JobTracker.EndCurrentJob));
     count += PatchAllWrappedSimulationLock(

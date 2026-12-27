@@ -1038,6 +1038,10 @@ internal static partial class ParallelHazardGuards {
       harmony, typeof(Explosion), nameof(Explosion.DeSpawn),
       new[] { typeof(DestroyMode) }, typeof(ParallelHazardGuards),
       transpiler: nameof(TranspileSimplePoolCalls));
+    count += HarmonyPatchHelper.PatchOptional(
+      harmony, typeof(GenClosest), nameof(GenClosest.RegionwiseBFSWorker),
+      null, typeof(ParallelHazardGuards),
+      transpiler: nameof(TranspileSimplePoolCalls));
 
     Type? trackingScope = typeof(ListerBuildings).GetNestedType(
       "TrackingScope", BindingFlags.NonPublic | BindingFlags.Public);
