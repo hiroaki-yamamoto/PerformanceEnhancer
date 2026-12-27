@@ -190,7 +190,62 @@ internal static partial class ParallelHazardGuards {
       nameof(WorkGiver_PaintFloor.HasJobOnCell),
       nameof(WorkGiver_PaintFloor.JobOnCell));
 
+    // WorkGiver_DoBill.JobOnThing invokes StartOrResumeBillJob which mutates
+    // static missingIngredients / tmpMissingUniqueIngredients outside
+    // TryFindBestIngredientsHelper. Wrapping JobOnThing also keeps each
+    // bill check atomic without nested lock churn.
+    count += PatchAllWrappedSimulationLock(
+      harmony,
+      typeof(WorkGiver_DoBill),
+      nameof(WorkGiver_DoBill.JobOnThing));
+
+    // Under optimistic parallel JobGiver_Work scanning, another pawn can
+    // legitimately reserve a target between HasJobOnX and JobOnX. Silence
+    // the false-positive desync Log.ErrorOnce only on worker threads and
+    // count it as an optimistic conflict instead.
+    count += HarmonyPatchHelper.PatchOptional(
+      harmony,
+      typeof(JobGiver_Work),
+      nameof(JobGiver_Work.TryIssueJobPackage),
+      new[] { typeof(Pawn), typeof(JobIssueParams) },
+      typeof(ParallelHazardGuards),
+      transpiler: nameof(TranspileJobGiverWorkDesyncLog));
+
     return count;
+  }
+
+  private static IEnumerable<CodeInstruction> TranspileJobGiverWorkDesyncLog(
+    IEnumerable<CodeInstruction> instructions) {
+    MethodInfo? errorOnce = AccessTools.Method(
+      typeof(Log),
+      nameof(Log.ErrorOnce),
+      new[] { typeof(string), typeof(int) });
+    MethodInfo replacement = HarmonyPatchHelper.RequireMethod(
+      typeof(ParallelHazardGuards),
+      nameof(LogWorkGiverDesyncOrCountConflict));
+
+    foreach (CodeInstruction instr in instructions) {
+      if (errorOnce != null &&
+          instr.opcode == OpCodes.Call &&
+          Equals(instr.operand, errorOnce)) {
+        yield return new CodeInstruction(OpCodes.Call, replacement) {
+          labels = instr.labels,
+          blocks = instr.blocks
+        };
+        continue;
+      }
+      yield return instr;
+    }
+  }
+
+  private static void LogWorkGiverDesyncOrCountConflict(
+    string text,
+    int key) {
+    if (ParallelTickContext.IsWorkerThread && key == 6112651) {
+      JobSearchStats.RecordConflict();
+      return;
+    }
+    Log.ErrorOnce(text, key);
   }
 
   // ---- Region topology leaf lock & TLS Region.DangerFor ----
