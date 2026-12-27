@@ -19,10 +19,13 @@ internal static partial class ParallelHazardGuards {
   // while mathematically preventing AB-BA deadlocks:
   //
   //   Level 1: SimulationLock (reentrant; unifies cyclic simulation mutators
-  //      and scratch-list subsystems such as JobTracker, PathFinder,
-  //      Reachability, RegionTraverser, GenClosest, GenSpawn, Thing lifecycle,
-  //      WealthWatcher, ThoughtHandlers, DesignationManager, and scratch-list
-  //      MapPawns/Room accessors).
+  //      and scratch-list subsystems such as Job commits, GenSpawn, Thing
+  //      lifecycle, WealthWatcher, ThoughtHandlers, DesignationManager,
+  //      RegionAndRoomUpdater rebuilds, and scratch-list MapPawns/Room
+  //      accessors).
+  //      Read-only job/graph searches (JobGiver, GenClosest, Reachability,
+  //      RegionTraverser, Region.DangerFor) execute optimistically outside
+  //      SimulationLock using thread-local BFS buffers and leaf locks.
   //
   //   Level 2: Subsystem-independent and reader-writer locks:
   //      - Per-instance PatherLocks (fast-path PatherTick without Level 1;
@@ -45,8 +48,8 @@ internal static partial class ParallelHazardGuards {
   //      - ThingGridLock (RW), ListerThingsLock (RW),
   //        PhysicalReservationLock (RW), AttackReservationLock (RW),
   //        JobPoolLock, PawnPathPoolLock, PathFinder QueueLock/PoolLock/
-  //        DeltaLock, TickListLock, MapDrawerLock, BattleLogLock,
-  //        LoopGuardReportedLock.
+  //        DeltaLock, RegionTopologyLock (RW), ReachabilityCacheLock (RW),
+  //        TickListLock, MapDrawerLock, BattleLogLock, LoopGuardReportedLock.
   private static readonly Lock SimulationLock = new();
 
   // Level 2 subsystem RW / leaf locks
@@ -105,6 +108,7 @@ internal static partial class ParallelHazardGuards {
     count += PatchAllScratchBuffers(harmony);
     count += PatchHazardSites(harmony);
     count += PatchMapAndPathSafety(harmony);
+    count += PatchJobSearchOptimisticSafety(harmony);
     count += PatchJobAndResourceSafety(harmony);
     count += PatchSimplePoolSafety(harmony);
     count += PatchForeignModSafety(harmony);
@@ -119,6 +123,7 @@ internal static partial class ParallelHazardGuards {
     PendingInteractionSymbols.Clear();
     ClearConcurrentSnapshotCaches();
     ClearPathFindingCaches();
+    ClearJobSearchCaches();
   }
 
   /// <summary>
@@ -128,6 +133,7 @@ internal static partial class ParallelHazardGuards {
   public static void ClearWorkerBuffers() {
     ClearWorkerScratchBuffers();
     ClearWorkerPeekCells();
+    ClearWorkerJobSearchBuffers();
     ClearWorkerForeignBuffers();
   }
 
