@@ -28,6 +28,9 @@ internal static partial class ParallelHazardGuards {
     count += PatchOmniCrafterSightSafety(harmony);
     count += PatchPickUpAndHaulSafety(harmony);
     count += PatchReplaceStuffSafety(harmony);
+    count += PatchWorkRolesSafety(harmony);
+    count += PatchPuahSharedStorageSafety(harmony);
+    count += PatchMoreMechanoidsWorkModesSafety(harmony);
     return count;
   }
 
@@ -256,5 +259,156 @@ internal static partial class ParallelHazardGuards {
       "FinalizeNewThingReplace",
       "BeingReplacedByNewThing",
       "CacheCleanup");
+  }
+
+  // ---- WorkRoles (mnmr.workroles): non-thread-safe static caches ----
+
+  private static int PatchWorkRolesSafety(Harmony harmony) {
+    int count = 0;
+
+    Type? compiledOrders = AccessTools.TypeByName(
+      "WorkRoles.CompiledJobOrders");
+    if (compiledOrders != null) {
+      count += PatchMethodsWrappedSimulationLock(
+        harmony,
+        compiledOrders,
+        "For",
+        "EnsureFresh",
+        "NormalFor",
+        "EmergencyFor",
+        "CombinedFor",
+        "PriorityFor",
+        "TryPriorityForManaged",
+        "MirrorFreshVanillaFallback",
+        "Invalidate",
+        "InvalidateAssignments",
+        "InvalidateBatch",
+        "ReconcileInFlightWork",
+        "ReconcileAll",
+        "DrainPendingReconciles",
+        "DrainWorldPendingReconciles",
+        "DrainContextPendingReconciles");
+    }
+
+    Type? roleStore = AccessTools.TypeByName("WorkRoles.RoleStore");
+    if (roleStore != null) {
+      count += PatchMethodsWrappedSimulationLock(
+        harmony,
+        roleStore,
+        "get_Current",
+        "RoleById",
+        "IsManaged");
+    }
+
+    Type? multiFloors = AccessTools.TypeByName(
+      "WorkRoles.Patches.Patch_MultiFloorsWorkScan");
+    if (multiFloors != null) {
+      count += PatchMethodsWrappedSimulationLock(
+        harmony,
+        multiFloors,
+        "MarkDirtyPrefix",
+        "RebuildLanesPrefix");
+    }
+
+    return count;
+  }
+
+  // ---- PUAHSharedStorage: static scope flags & shared claimant buffer ----
+
+  private static int PatchPuahSharedStorageSafety(Harmony harmony) {
+    Type? limiter = AccessTools.TypeByName(
+      "PUAHSharedStorage.FreeSpaceLimiter");
+    Type? diag = AccessTools.TypeByName("PUAHSharedStorage.Diag");
+    if (limiter == null && diag == null) {
+      return 0;
+    }
+
+    int count = 0;
+    if (limiter != null) {
+      count += PatchAllWrappedSimulationLock(harmony, limiter, "Apply");
+    }
+    if (diag != null) {
+      count += PatchMethodsWrappedSimulationLock(
+        harmony, diag, "LogThrottled", "NoteScanFault");
+    }
+
+    // Wrap every non-ReservationManager target patched by PUAHSharedStorage
+    // (including compiler-generated pickup toil actions) at First/Last
+    // priority so static scope fields (scopedPawn, suppressed,
+    // sharedPickupPawn, suppressSharedSource, search) never overlap across
+    // concurrent worker threads.
+    var prefix = new HarmonyMethod(
+      typeof(ParallelHazardGuards), nameof(EnterSimulationLock)) {
+      priority = Priority.First
+    };
+    var finalizer = new HarmonyMethod(
+      typeof(ParallelHazardGuards), nameof(ExitSimulationLock)) {
+      priority = Priority.Last
+    };
+
+    foreach (MethodBase method in Harmony.GetAllPatchedMethods()) {
+      if (method.DeclaringType == typeof(ReservationManager)) {
+        continue;
+      }
+      Patches? info = Harmony.GetPatchInfo(method);
+      if (info == null ||
+          !HasOwnerPrefix(info, "sugarcube.puahsharedstorage")) {
+        continue;
+      }
+      harmony.Patch(method, prefix: prefix, finalizer: finalizer);
+      count++;
+    }
+
+    return count;
+  }
+
+  private static bool HasOwnerPrefix(Patches info, string ownerPrefix) {
+    if (info.Prefixes != null) {
+      for (int i = 0; i < info.Prefixes.Count; i++) {
+        if (info.Prefixes[i].owner.StartsWith(
+            ownerPrefix, StringComparison.Ordinal)) {
+          return true;
+        }
+      }
+    }
+    if (info.Postfixes != null) {
+      for (int i = 0; i < info.Postfixes.Count; i++) {
+        if (info.Postfixes[i].owner.StartsWith(
+            ownerPrefix, StringComparison.Ordinal)) {
+          return true;
+        }
+      }
+    }
+    if (info.Finalizers != null) {
+      for (int i = 0; i < info.Finalizers.Count; i++) {
+        if (info.Finalizers[i].owner.StartsWith(
+            ownerPrefix, StringComparison.Ordinal)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  // ---- More Mechanoids Work Modes (WVC_WorkModes): static caches ----
+
+  private static int PatchMoreMechanoidsWorkModesSafety(Harmony harmony) {
+    int count = 0;
+
+    Type? charger = AccessTools.TypeByName(
+      "WVC_WorkModes.JobGiver_GetEnergy_Charger");
+    if (charger != null) {
+      count += PatchMethodsWrappedSimulationLock(
+        harmony, charger, "AnyMechWithLowEnergyOnSameMap", "ResetCache");
+    }
+
+    Type? shutdown = AccessTools.TypeByName(
+      "WVC_WorkModes.JobGiver_GoToShutdownZone");
+    if (shutdown != null) {
+      count += PatchAllWrappedSimulationLock(
+        harmony, shutdown, "get_PossibleRooms");
+    }
+
+    return count;
   }
 }

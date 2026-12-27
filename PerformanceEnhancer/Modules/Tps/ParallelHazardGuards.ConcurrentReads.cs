@@ -35,6 +35,9 @@ internal static partial class ParallelHazardGuards {
     ListSnapshotCache<Pawn>> MapPawnsSpawnedSnapshots = new();
   private static readonly ConditionalWeakTable<ListerMergeables,
     ListSnapshotCache<Thing>> ListerMergeablesSnapshots = new();
+  private static readonly ConditionalWeakTable<ReservationManager,
+    ListSnapshotCache<ReservationManager.Reservation>> ReservationSnapshots =
+      new();
 
   // Per-Pawn_PathFollower Level 2a locks.
   private static readonly ConditionalWeakTable<Pawn_PathFollower, Lock>
@@ -67,11 +70,16 @@ internal static partial class ParallelHazardGuards {
 
   private static AccessTools.FieldRef<MapPawns, List<Pawn>>?
     _mapPawnsSpawnedRef;
+  private static AccessTools.FieldRef<ThingGrid, Map>? _thingGridMapRef;
+  private static AccessTools.FieldRef<
+    ReservationManager, List<ReservationManager.Reservation>>?
+    _reservationsListRef;
 
   private static void ClearConcurrentSnapshotCaches() {
     ListerThingsSnapshots.Clear();
     MapPawnsSpawnedSnapshots.Clear();
     ListerMergeablesSnapshots.Clear();
+    ReservationSnapshots.Clear();
     PatherLocks.Clear();
   }
 
@@ -119,7 +127,37 @@ internal static partial class ParallelHazardGuards {
       new[] { typeof(IntVec3), typeof(ThingDef) },
       nameof(EnterThingGridRead), nameof(ExitThingGridRead));
 
+    if (AccessTools.Field(tg, "map") != null) {
+      _thingGridMapRef = AccessTools.FieldRefAccess<ThingGrid, Map>("map");
+      MethodInfo? thingsAt = AccessTools.Method(
+        tg, nameof(ThingGrid.ThingsAt), new[] { typeof(IntVec3) });
+      if (thingsAt != null &&
+          !HarmonyPatchHelper.HasForeignPatches(thingsAt)) {
+        count += HarmonyPatchHelper.PatchOptional(
+          harmony, tg, nameof(ThingGrid.ThingsAt),
+          new[] { typeof(IntVec3) }, typeof(ParallelHazardGuards),
+          prefix: nameof(PrefixThingGridThingsAt),
+          prefixPriority: Priority.First);
+      }
+    }
+
     return count;
+  }
+
+  private static bool PrefixThingGridThingsAt(
+    ThingGrid __instance,
+    IntVec3 c,
+    ref IEnumerable<Thing> __result) {
+    if (!ParallelTickContext.IsWorkerThread || __instance == null) {
+      return true;
+    }
+    Map? map = _thingGridMapRef!(__instance);
+    if (map == null || !c.InBounds(map)) {
+      __result = WorkerEmptyThingList;
+      return false;
+    }
+    __result = __instance.ThingsListAtFast(c);
+    return false;
   }
 
   private static void EnterSimAndThingGridWrite(out bool __state) =>
@@ -157,6 +195,22 @@ internal static partial class ParallelHazardGuards {
       new[] { typeof(ThingRequest) },
       nameof(EnterListerThingsRead), nameof(ExitListerThingsRead),
       postfix: nameof(SnapshotListerThingListPostfix));
+    count += PatchWrappedGuardByName(
+      harmony, lt, "get_AllThings", Type.EmptyTypes,
+      nameof(EnterListerThingsRead), nameof(ExitListerThingsRead),
+      postfix: nameof(SnapshotListerThingListPostfix));
+    count += PatchWrappedGuardByName(
+      harmony, lt, nameof(ListerThings.AnyThingWithDef),
+      new[] { typeof(ThingDef) },
+      nameof(EnterListerThingsRead), nameof(ExitListerThingsRead));
+    count += PatchWrappedGuardByName(
+      harmony, lt, nameof(ListerThings.Contains),
+      new[] { typeof(Thing) },
+      nameof(EnterListerThingsRead), nameof(ExitListerThingsRead));
+    // GetAllThings invokes caller Predicate<Thing> validators which may
+    // acquire Level 1 SimulationLock, so guard it at Level 1.
+    count += PatchAllWrappedSimulationLock(
+      harmony, lt, nameof(ListerThings.GetAllThings));
 
     return count;
   }
@@ -471,6 +525,9 @@ internal static partial class ParallelHazardGuards {
       nameof(PrefixCapacityGetLevel), nameof(ExitCapacityGetLevel));
     count += PatchAllWrappedGuard(
       harmony, cap, nameof(PawnCapacitiesHandler.Notify_CapacityLevelsDirty),
+      nameof(EnterSimAndCapacityWrite), nameof(ExitSimAndCapacityWrite));
+    count += PatchWrappedGuardByName(
+      harmony, cap, nameof(PawnCapacitiesHandler.Clear), Type.EmptyTypes,
       nameof(EnterSimAndCapacityWrite), nameof(ExitSimAndCapacityWrite));
 
     return count;
@@ -797,13 +854,19 @@ internal static partial class ParallelHazardGuards {
     Type rm = typeof(ReservationManager);
     int count = 0;
 
+    if (AccessTools.Field(rm, "reservations") != null) {
+      _reservationsListRef = AccessTools.FieldRefAccess<
+        ReservationManager, List<ReservationManager.Reservation>>(
+        "reservations");
+    }
+
     // Writers: Level 1 -> Level 2b write lock (wrapped First/Last so PE's
     // ReservationIndexModule and foreign prefixes execute inside the lock).
     count += PatchMethodsWrappedGuard(
       harmony,
       rm,
-      nameof(EnterSimAndReservationWrite),
-      nameof(ExitSimAndReservationWrite),
+      nameof(EnterSimAndReservationManagerWrite),
+      nameof(ExitSimAndReservationManagerWrite),
       nameof(ReservationManager.Reserve),
       nameof(ReservationManager.Release),
       nameof(ReservationManager.ReleaseAllForTarget),
@@ -816,6 +879,23 @@ internal static partial class ParallelHazardGuards {
       nameof(Pawn.ClearReservationsForJob),
       nameof(EnterSimAndReservationWrite),
       nameof(ExitSimAndReservationWrite));
+
+    MethodInfo? resReadOnly = AccessTools.Method(
+      rm, "get_ReservationsReadOnly", Type.EmptyTypes);
+    if (resReadOnly != null) {
+      if (_reservationsListRef != null &&
+          !HarmonyPatchHelper.HasForeignPatches(resReadOnly)) {
+        count += HarmonyPatchHelper.PatchOptional(
+          harmony, rm, "get_ReservationsReadOnly", Type.EmptyTypes,
+          typeof(ParallelHazardGuards),
+          prefix: nameof(PrefixReservationGetReservationsReadOnly),
+          prefixPriority: Priority.First);
+      } else {
+        count += PatchWrappedSimulationLockWithPostfix(
+          harmony, rm, "get_ReservationsReadOnly", Type.EmptyTypes,
+          nameof(SnapshotReservationReadOnlyListPostfix));
+      }
+    }
 
     // Readers: Level 2b concurrent read lock when no foreign mod patches the
     // overload; falls back to Level 1 SimulationLock when foreign patches
@@ -849,23 +929,27 @@ internal static partial class ParallelHazardGuards {
     string methodName) {
     Type patch = typeof(ParallelHazardGuards);
     int count = 0;
+    bool forceSimLock =
+      methodName == nameof(ReservationManager.CanReserve) &&
+      !_reservationTmpReserversIsolated;
     foreach (MethodInfo method in AccessTools.GetDeclaredMethods(target)) {
       if (method.Name != methodName ||
           method.IsAbstract ||
           method.IsGenericMethodDefinition) {
         continue;
       }
-      bool foreign = HarmonyPatchHelper.HasForeignPatches(method);
+      bool useSimLock = forceSimLock ||
+        HarmonyPatchHelper.HasForeignPatches(method);
       var prefix = new HarmonyMethod(
         patch,
-        foreign
+        useSimLock
           ? nameof(EnterSimulationLock)
           : nameof(EnterReservationRead)) {
         priority = Priority.First
       };
       var finalizer = new HarmonyMethod(
         patch,
-        foreign
+        useSimLock
           ? nameof(ExitSimulationLock)
           : nameof(ExitReservationRead)) {
         priority = Priority.Last
@@ -874,6 +958,62 @@ internal static partial class ParallelHazardGuards {
       count++;
     }
     return count;
+  }
+
+  private static void EnterSimAndReservationManagerWrite(
+    ReservationManager __instance,
+    out bool __state) {
+    EnterLevel1AndWrite(ReservationLock, out __state);
+    if (__instance != null &&
+        ReservationSnapshots.TryGetValue(
+          __instance,
+          out ListSnapshotCache<ReservationManager.Reservation>? cache)) {
+      cache.Invalidate();
+    }
+  }
+
+  private static void ExitSimAndReservationManagerWrite(
+    ReservationManager __instance,
+    bool __state) {
+    try {
+      if (__instance != null &&
+          ReservationSnapshots.TryGetValue(
+            __instance,
+            out ListSnapshotCache<ReservationManager.Reservation>? cache)) {
+        cache.Invalidate();
+      }
+    } finally {
+      ExitLevel1AndWrite(ReservationLock, __state);
+    }
+  }
+
+  private static bool PrefixReservationGetReservationsReadOnly(
+    ReservationManager __instance,
+    ref IReadOnlyList<ReservationManager.Reservation> __result) {
+    if (!ParallelTickContext.IsWorkerThread || __instance == null) {
+      return true;
+    }
+    ReservationLock.EnterReadLock();
+    try {
+      List<ReservationManager.Reservation> live =
+        _reservationsListRef!(__instance);
+      __result = ReservationSnapshots
+        .GetOrCreateValue(__instance)
+        .GetOrCreate(live);
+      return false;
+    } finally {
+      ReservationLock.ExitReadLock();
+    }
+  }
+
+  private static void SnapshotReservationReadOnlyListPostfix(
+    ref IReadOnlyList<ReservationManager.Reservation>? __result) {
+    if (!ParallelTickContext.IsWorkerThread || __result == null) {
+      return;
+    }
+    __result = __result.Count == 0
+      ? Array.Empty<ReservationManager.Reservation>()
+      : new List<ReservationManager.Reservation>(__result);
   }
 
   private static void EnterSimAndReservationWrite(out bool __state) =>
@@ -1145,29 +1285,54 @@ internal static partial class ParallelHazardGuards {
       new[] { typeof(ThingDef) },
       nameof(EnterSimAndResourceCounterWrite),
       nameof(ExitSimAndResourceCounterWrite));
+    // GetCountIn(ThingCategoryDef) delegates to GetCount(ThingDef), so it
+    // must acquire Level 1 -> Level 2 write rather than Level 2 read to
+    // prevent LockRecursionException and Level 2 -> Level 1 deadlock.
+    count += PatchWrappedGuardByName(
+      harmony, rc, nameof(ResourceCounter.GetCountIn),
+      new[] { typeof(ThingCategoryDef) },
+      nameof(EnterSimAndResourceCounterWrite),
+      nameof(ExitSimAndResourceCounterWrite));
     count += PatchWrappedGuardByName(
       harmony, rc, nameof(ResourceCounter.ResourceCounterTick),
       Type.EmptyTypes,
       nameof(EnterSimAndResourceCounterWrite),
       nameof(ExitSimAndResourceCounterWrite));
 
-    // Pure dictionary readers.
-    count += PatchWrappedGuardByName(
+    // Pure dictionary readers (fall back to SimulationLock when patched by
+    // foreign storage mods such as ArchoStorage).
+    count += PatchResourceCounterReadOrSimLock(
       harmony, rc, nameof(ResourceCounter.GetCountIn),
-      new[] { typeof(ThingRequestGroup) },
-      nameof(EnterResourceCounterRead), nameof(ExitResourceCounterRead));
-    count += PatchWrappedGuardByName(
-      harmony, rc, nameof(ResourceCounter.GetCountIn),
-      new[] { typeof(ThingCategoryDef) },
-      nameof(EnterResourceCounterRead), nameof(ExitResourceCounterRead));
-    count += PatchWrappedGuardByName(
-      harmony, rc, "get_TotalHumanEdibleNutrition", Type.EmptyTypes,
-      nameof(EnterResourceCounterRead), nameof(ExitResourceCounterRead));
-    count += PatchWrappedGuardByName(
-      harmony, rc, "get_TotalHumanBabyEdibleNutrition", Type.EmptyTypes,
-      nameof(EnterResourceCounterRead), nameof(ExitResourceCounterRead));
+      new[] { typeof(ThingRequestGroup) });
+    count += PatchResourceCounterReadOrSimLock(
+      harmony, rc, "get_TotalHumanEdibleNutrition", Type.EmptyTypes);
+    count += PatchResourceCounterReadOrSimLock(
+      harmony, rc, "get_TotalHumanBabyEdibleNutrition", Type.EmptyTypes);
 
     return count;
+  }
+
+  private static int PatchResourceCounterReadOrSimLock(
+    Harmony harmony,
+    Type target,
+    string methodName,
+    Type[] args) {
+    MethodInfo? method = AccessTools.Method(target, methodName, args);
+    if (method == null) {
+      return 0;
+    }
+    bool foreign = HarmonyPatchHelper.HasForeignPatches(method);
+    return PatchWrappedGuardByName(
+      harmony,
+      target,
+      methodName,
+      args,
+      foreign
+        ? nameof(EnterSimulationLock)
+        : nameof(EnterResourceCounterRead),
+      foreign
+        ? nameof(ExitSimulationLock)
+        : nameof(ExitResourceCounterRead));
   }
 
   private static void EnterSimAndResourceCounterWrite(out bool __state) =>

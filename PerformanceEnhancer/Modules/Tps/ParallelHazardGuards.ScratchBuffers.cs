@@ -57,10 +57,17 @@ internal static partial class ParallelHazardGuards {
   private static List<Hediff>? _vanillaTendTmpHediffsToTend;
   private static List<Pair<Hediff, float>>? _vanillaTendTmpHediffsWithPriority;
   private static List<EntityCodexEntryDef>? _vanillaAnomalyTmpCodexEntries;
+  private static List<WorkTypeDef>? _vanillaWorkSettingsWtsByPrio;
+  private static List<Thing>? _vanillaLtTmpMatchingFilter;
 
   private static FieldInfo? _preceptTmpThoughtsField;
   private static AccessTools.FieldRef<Precept, List<Thought_Situational>>?
     _preceptTmpThoughtsRef;
+
+  private static FieldInfo? _resTmpReserversField;
+  private static AccessTools.FieldRef<ReservationManager, HashSet<Pawn>>?
+    _resTmpReserversRef;
+  private static bool _reservationTmpReserversIsolated;
 
   // Per-worker thread-local scratch buffers (zero contention).
   [ThreadStatic]
@@ -133,11 +140,17 @@ internal static partial class ParallelHazardGuards {
   private static List<Thought_Situational>? _workerPreceptTmpThoughts;
   [ThreadStatic]
   private static List<EntityCodexEntryDef>? _workerAnomalyTmpCodexEntries;
+  [ThreadStatic]
+  private static List<WorkTypeDef>? _workerWorkSettingsWtsByPrio;
+  [ThreadStatic]
+  private static List<Thing>? _workerLtTmpMatchingFilter;
+  [ThreadStatic]
+  private static HashSet<Pawn>? _workerResTmpReservers;
 
   private static int PatchAllScratchBuffers(Harmony harmony) {
     // Bind every static scratch field up front, then publish a single
     // immutable FrozenDictionary before applying any transpiler.
-    var builder = new Dictionary<FieldInfo, MethodInfo>(37);
+    var builder = new Dictionary<FieldInfo, MethodInfo>(39);
 
     Type healthTracker = typeof(Pawn_HealthTracker);
     BindRequiredScratch<List<Hediff>>(
@@ -272,6 +285,18 @@ internal static partial class ParallelHazardGuards {
       ref _vanillaAnomalyTmpCodexEntries,
       nameof(GetAnomalyTmpCodexEntries), builder);
 
+    Type workSettings = typeof(Pawn_WorkSettings);
+    TryBindScratch<List<WorkTypeDef>>(
+      workSettings, "wtsByPrio",
+      ref _vanillaWorkSettingsWtsByPrio,
+      nameof(GetWorkSettingsWtsByPrio), builder);
+
+    Type listerThings = typeof(ListerThings);
+    TryBindScratch<List<Thing>>(
+      listerThings, "tmpThingsMatchingFilter",
+      ref _vanillaLtTmpMatchingFilter,
+      nameof(GetLtTmpMatchingFilter), builder);
+
     Volatile.Write(ref _scratchFieldMap, builder.ToFrozenDictionary());
 
     Type patch = typeof(ParallelHazardGuards);
@@ -314,7 +339,10 @@ internal static partial class ParallelHazardGuards {
       (slu, nameof(ShootLeanUtility.CellCanSeeCell), null),
       (gs, nameof(GenSight.BresenhamCellsBetween),
         new[] { typeof(int), typeof(int), typeof(int), typeof(int) }),
-      (mv, "GetUpdatedAvailableVerbsList", new[] { typeof(bool) }));
+      (mv, "GetUpdatedAvailableVerbsList", new[] { typeof(bool) }),
+      (workSettings, "CacheWorkGiversInOrder", Type.EmptyTypes),
+      (listerThings, nameof(ListerThings.ThingsMatchingFilter),
+        new[] { typeof(ThingFilter) }));
 
     // Overload-wide scratch-buffer targets
     count += PatchAllScratchOverloads(
@@ -337,8 +365,9 @@ internal static partial class ParallelHazardGuards {
     count += PatchAllScratchOverloads(
       harmony, anomalyUtil, nameof(AnomalyUtility.GetCodexEntriesFor));
 
-    // Instance scratch field on Precept
+    // Instance scratch fields shared across pawns on a map or ideo
     count += PatchPreceptTmpThoughtsSafety(harmony);
+    count += PatchReservationTmpReserversSafety(harmony);
 
     return count;
   }
@@ -384,6 +413,11 @@ internal static partial class ParallelHazardGuards {
     ClearList(_workerTendTmpHediffsWithPriority);
     ClearList(_workerPreceptTmpThoughts);
     ClearList(_workerAnomalyTmpCodexEntries);
+    ClearList(_workerWorkSettingsWtsByPrio);
+    ClearList(_workerLtTmpMatchingFilter);
+    if (_workerResTmpReservers != null && _workerResTmpReservers.Count > 0) {
+      _workerResTmpReservers.Clear();
+    }
   }
 
   private static void ClearList<T>(List<T>? list) {
@@ -544,6 +578,54 @@ internal static partial class ParallelHazardGuards {
     ParallelTickContext.IsWorkerThread
       ? (_workerPreceptTmpThoughts ??= new List<Thought_Situational>())
       : _preceptTmpThoughtsRef!(instance);
+
+  // ---- ReservationManager.tmpReservers (shared per-map instance field) ----
+
+  private static int PatchReservationTmpReserversSafety(Harmony harmony) {
+    _reservationTmpReserversIsolated = false;
+    FieldInfo? field = AccessTools.Field(
+      typeof(ReservationManager), "tmpReservers");
+    if (field == null) {
+      return 0;
+    }
+    _resTmpReserversField = field;
+    _resTmpReserversRef =
+      AccessTools.FieldRefAccess<ReservationManager, HashSet<Pawn>>(
+        "tmpReservers");
+
+    int count = HarmonyPatchHelper.PatchAllOverloads(
+      harmony,
+      typeof(ReservationManager),
+      nameof(ReservationManager.CanReserve),
+      typeof(ParallelHazardGuards),
+      transpiler: nameof(TranspileReservationTmpReservers));
+    _reservationTmpReserversIsolated = count > 0;
+    return count;
+  }
+
+  private static IEnumerable<CodeInstruction>
+    TranspileReservationTmpReservers(
+      IEnumerable<CodeInstruction> instructions) {
+    FieldInfo field = _resTmpReserversField!;
+    MethodInfo getter = HarmonyPatchHelper.RequireMethod(
+      typeof(ParallelHazardGuards), nameof(GetReservationTmpReservers));
+    foreach (CodeInstruction instr in instructions) {
+      if (instr.opcode == OpCodes.Ldfld && Equals(instr.operand, field)) {
+        yield return new CodeInstruction(OpCodes.Call, getter) {
+          labels = instr.labels,
+          blocks = instr.blocks
+        };
+        continue;
+      }
+      yield return instr;
+    }
+  }
+
+  private static HashSet<Pawn> GetReservationTmpReservers(
+    ReservationManager instance) =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerResTmpReservers ??= new HashSet<Pawn>())
+      : _resTmpReserversRef!(instance);
 
   // ---- TLS scratch getters ----
 
@@ -717,6 +799,16 @@ internal static partial class ParallelHazardGuards {
     ParallelTickContext.IsWorkerThread
       ? (_workerAnomalyTmpCodexEntries ??= new List<EntityCodexEntryDef>())
       : _vanillaAnomalyTmpCodexEntries!;
+
+  private static List<WorkTypeDef> GetWorkSettingsWtsByPrio() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerWorkSettingsWtsByPrio ??= new List<WorkTypeDef>())
+      : _vanillaWorkSettingsWtsByPrio!;
+
+  private static List<Thing> GetLtTmpMatchingFilter() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerLtTmpMatchingFilter ??= new List<Thing>())
+      : _vanillaLtTmpMatchingFilter!;
 
   // ---- SimplePool<T> thread safety (non-thread-safe Queue<T>) ----
 

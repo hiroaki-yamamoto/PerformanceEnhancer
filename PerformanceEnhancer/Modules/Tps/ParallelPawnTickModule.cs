@@ -92,7 +92,11 @@ public sealed class ParallelPawnTickModule : PatchModuleBase {
     "Pawn_PathFollower",
     "LongEventHandler",
     "GenSpawn",
-    "Replace_Stuff"
+    "Replace_Stuff",
+    "Pawn_WorkSettings",
+    "WorkRoles",
+    "PUAHSharedStorage",
+    "MoreMechanoidsWorkModes"
   };
 
   /// <summary>

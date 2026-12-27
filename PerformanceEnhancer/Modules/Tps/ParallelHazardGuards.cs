@@ -95,10 +95,12 @@ internal static partial class ParallelHazardGuards {
     count += PatchFleckManagerSafety(harmony);
     count += PatchBattleLogSafety(harmony);
     count += PatchTickListRegistration(harmony);
+    // Isolate scratch buffers before hazard-site lock selection so
+    // ReservationManager.CanReserve observes _reservationTmpReserversIsolated.
+    count += PatchAllScratchBuffers(harmony);
     count += PatchHazardSites(harmony);
     count += PatchMapAndPathSafety(harmony);
     count += PatchJobAndResourceSafety(harmony);
-    count += PatchAllScratchBuffers(harmony);
     count += PatchSimplePoolSafety(harmony);
     count += PatchForeignModSafety(harmony);
     return count;

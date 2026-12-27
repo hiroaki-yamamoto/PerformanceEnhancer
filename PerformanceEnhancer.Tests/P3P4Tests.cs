@@ -330,4 +330,104 @@ public sealed class P3P4Tests {
     Assert.Equal(new[] { 10, 20, 30 }, snap1);
     Assert.Equal(new[] { 10, 20, 30, 40 }, snap3);
   }
+
+  [Fact]
+  public async Task ListSnapshotCacheHandlesConcurrentReadsAndInvalidations() {
+    var cache = new ListSnapshotCache<int>();
+    var live = new List<int> { 0 };
+    using var rw = new ReaderWriterLockSlim(
+      LockRecursionPolicy.SupportsRecursion);
+    int stop = 0;
+
+    Task writer = Task.Run(() => {
+      for (int i = 1; i <= 500; i++) {
+        rw.EnterWriteLock();
+        try {
+          cache.Invalidate();
+          live.Add(i);
+          if (live.Count > 32) {
+            live.RemoveAt(0);
+          }
+          cache.Invalidate();
+        } finally {
+          rw.ExitWriteLock();
+        }
+      }
+      Volatile.Write(ref stop, 1);
+    });
+
+    Task[] readers = new Task[4];
+    for (int r = 0; r < readers.Length; r++) {
+      readers[r] = Task.Run(() => {
+        while (Volatile.Read(ref stop) == 0) {
+          IReadOnlyList<int> snapshot;
+          rw.EnterReadLock();
+          try {
+            snapshot = cache.GetOrCreate(live);
+          } finally {
+            rw.ExitReadLock();
+          }
+          int prev = -1;
+          for (int i = 0; i < snapshot.Count; i++) {
+            int cur = snapshot[i];
+            Assert.True(cur > prev);
+            prev = cur;
+          }
+        }
+      });
+    }
+
+    await Task.WhenAll(readers.Prepend(writer));
+    Assert.NotEmpty(live);
+  }
+
+  [Fact]
+  public void ReentrantLevel1AndRwWriteSupportsNestedResourceCounterReads() {
+    var simLock = new Lock();
+    using var rwLock = new ReaderWriterLockSlim(
+      LockRecursionPolicy.SupportsRecursion);
+    var counts = new Dictionary<int, int>();
+
+    int GetCount(int key) {
+      simLock.Enter();
+      try {
+        rwLock.EnterWriteLock();
+        try {
+          if (!counts.TryGetValue(key, out int value)) {
+            counts[key] = 0;
+            return 0;
+          }
+          return value;
+        } finally {
+          rwLock.ExitWriteLock();
+        }
+      } finally {
+        simLock.Exit();
+      }
+    }
+
+    int GetCountInCategory(int startKey, int length) {
+      simLock.Enter();
+      try {
+        rwLock.EnterWriteLock();
+        try {
+          int sum = 0;
+          for (int k = startKey; k < startKey + length; k++) {
+            sum += GetCount(k);
+          }
+          return sum;
+        } finally {
+          rwLock.ExitWriteLock();
+        }
+      } finally {
+        simLock.Exit();
+      }
+    }
+
+    Parallel.For(0, 64, i => {
+      int sum = GetCountInCategory(i % 8, 4);
+      Assert.True(sum >= 0);
+    });
+    Assert.Equal(11, counts.Count);
+  }
 }

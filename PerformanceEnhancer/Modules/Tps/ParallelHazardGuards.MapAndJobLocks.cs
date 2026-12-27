@@ -439,8 +439,9 @@ internal static partial class ParallelHazardGuards {
   private static int PatchJobAndResourceSafety(Harmony harmony) {
     int count = 0;
 
-    // Serialize job selection + start so singleton WorkGivers and
-    // CanReserve -> StartJob -> Reserve sequences run atomically.
+    // Serialize job selection, transitions, and cleanup so singleton
+    // WorkGivers, CanReserve -> StartJob -> Reserve sequences, and foreign
+    // job-tracker hooks run atomically.
     Type jobTracker = typeof(Pawn_JobTracker);
     count += PatchWrappedSimulationLock(
       harmony, jobTracker, "TryFindAndStartJob", Type.EmptyTypes);
@@ -449,6 +450,30 @@ internal static partial class ParallelHazardGuards {
       new[] { typeof(float), typeof(bool) });
     count += PatchAllWrappedSimulationLock(
       harmony, jobTracker, nameof(Pawn_JobTracker.StartJob));
+    count += PatchAllWrappedSimulationLock(
+      harmony, jobTracker, "DetermineNextConstantThinkTreeJob");
+    count += PatchAllWrappedSimulationLock(
+      harmony, jobTracker, nameof(Pawn_JobTracker.EndCurrentJob));
+    count += PatchAllWrappedSimulationLock(
+      harmony, jobTracker, "CleanupCurrentJob");
+
+    // Pawn_WorkSettings: guards lazy CacheWorkGiversInOrder (static
+    // wtsByPrio) and foreign patches such as WorkRoles that read/write
+    // non-thread-safe static caches on work-giver/priority lookups.
+    count += PatchMethodsWrappedSimulationLock(
+      harmony,
+      typeof(Pawn_WorkSettings),
+      "get_WorkGiversInOrderNormal",
+      "get_WorkGiversInOrderEmergency",
+      "CacheWorkGiversInOrder",
+      nameof(Pawn_WorkSettings.GetPriority),
+      nameof(Pawn_WorkSettings.SetPriority),
+      nameof(Pawn_WorkSettings.Disable),
+      nameof(Pawn_WorkSettings.DisableAll),
+      nameof(Pawn_WorkSettings.EnableAndInitialize),
+      nameof(Pawn_WorkSettings.EnableAndInitializeIfNotAlreadyInitialized),
+      nameof(Pawn_WorkSettings.Notify_DisabledWorkTypesChanged),
+      nameof(Pawn_WorkSettings.Notify_UseWorkPrioritiesChanged));
 
     // WorkGiver_DoBill static scratch buffers
     Type doBill = typeof(WorkGiver_DoBill);
