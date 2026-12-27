@@ -1033,11 +1033,14 @@ internal static partial class ParallelHazardGuards {
   private static int PatchPhysicalReservationSafety(Harmony harmony) {
     Type phys = typeof(PhysicalInteractionReservationManager);
     int count = 0;
+    // Writers acquire Level 1 -> Level 3c write so CanReserve -> StartJob
+    // -> TryMakePreToilReservations sequences under SimulationLock cannot
+    // race with concurrent physical reservations.
     count += PatchMethodsWrappedGuard(
       harmony,
       phys,
-      nameof(EnterPhysicalReservationWrite),
-      nameof(ExitPhysicalReservationWrite),
+      nameof(EnterSimAndPhysicalReservationWrite),
+      nameof(ExitSimAndPhysicalReservationWrite),
       nameof(PhysicalInteractionReservationManager.Reserve),
       nameof(PhysicalInteractionReservationManager.Release),
       nameof(PhysicalInteractionReservationManager.TryRelease),
@@ -1057,11 +1060,12 @@ internal static partial class ParallelHazardGuards {
     return count;
   }
 
-  private static void EnterPhysicalReservationWrite(out bool __state) =>
-    EnterWrite(PhysicalReservationLock, out __state);
+  private static void EnterSimAndPhysicalReservationWrite(
+    out bool __state) =>
+    EnterLevel1AndWrite(PhysicalReservationLock, out __state);
 
-  private static void ExitPhysicalReservationWrite(bool __state) =>
-    ExitWrite(PhysicalReservationLock, __state);
+  private static void ExitSimAndPhysicalReservationWrite(bool __state) =>
+    ExitLevel1AndWrite(PhysicalReservationLock, __state);
 
   private static void EnterPhysicalReservationRead(out bool __state) =>
     EnterRead(PhysicalReservationLock, out __state);

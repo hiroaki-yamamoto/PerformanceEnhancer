@@ -699,20 +699,41 @@ internal static partial class ParallelHazardGuards {
     return false;
   }
 
-  private static int PatchMeditationSustainerNullSafety(Harmony harmony) {
-    // PrefixTrySpawnSustainer returns null on worker threads, but
-    // JobDriver_Meditate.MeditationTick calls sustainer.Maintain() directly.
-    return HarmonyPatchHelper.PatchOptional(
-      harmony,
-      typeof(JobDriver_Meditate),
-      "MeditationTick",
-      Type.EmptyTypes,
-      typeof(ParallelHazardGuards),
-      transpiler: nameof(TranspileMeditationTickMaintain));
+  private static int PatchSustainerMaintainNullSafety(Harmony harmony) {
+    // PrefixTrySpawnSustainer returns null on worker threads, but several
+    // vanilla tick paths call sustainer.Maintain() unconditionally right
+    // after spawning a sustainer.
+    Type patch = typeof(ParallelHazardGuards);
+    string transpiler = nameof(TranspileSustainerMaintainNullSafe);
+    int count = 0;
+
+    count += HarmonyPatchHelper.PatchOptional(
+      harmony, typeof(JobDriver_Meditate), "MeditationTick",
+      Type.EmptyTypes, patch, transpiler: transpiler);
+    count += HarmonyPatchHelper.PatchOptional(
+      harmony, typeof(Hediff_Shambler), nameof(Hediff_Shambler.TickInterval),
+      new[] { typeof(int) }, patch, transpiler: transpiler);
+    count += HarmonyPatchHelper.PatchOptional(
+      harmony, typeof(CompCauseHediff_AoE), "MaintainSustainer",
+      Type.EmptyTypes, patch, transpiler: transpiler);
+    count += HarmonyPatchHelper.PatchOptional(
+      harmony, typeof(CompDeathrestBindable),
+      nameof(CompDeathrestBindable.CompTick),
+      Type.EmptyTypes, patch, transpiler: transpiler);
+    count += HarmonyPatchHelper.PatchOptional(
+      harmony, typeof(CompMoteEmitterProximityScan),
+      nameof(CompMoteEmitterProximityScan.CompTick),
+      Type.EmptyTypes, patch, transpiler: transpiler);
+    count += HarmonyPatchHelper.PatchOptional(
+      harmony, typeof(CompProjectileInterceptor),
+      nameof(CompProjectileInterceptor.CompTick),
+      Type.EmptyTypes, patch, transpiler: transpiler);
+
+    return count;
   }
 
   private static IEnumerable<CodeInstruction>
-    TranspileMeditationTickMaintain(
+    TranspileSustainerMaintainNullSafe(
       IEnumerable<CodeInstruction> instructions) {
     MethodInfo? origMaintain = AccessTools.Method(
       typeof(Sustainer), nameof(Sustainer.Maintain), Type.EmptyTypes);

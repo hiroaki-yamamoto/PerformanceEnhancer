@@ -523,12 +523,33 @@ internal static partial class ParallelHazardGuards {
     count += PatchWrappedSimulationLock(
       harmony, thingType, nameof(Thing.Destroy),
       new[] { typeof(DestroyMode) });
+    // Corpse.Destroy clears innerContainer before calling base.Destroy, so
+    // lock the override to prevent InnerPawn == null on spawned corpses.
+    count += PatchWrappedSimulationLock(
+      harmony, typeof(Corpse), nameof(Corpse.Destroy),
+      new[] { typeof(DestroyMode) });
     count += PatchWrappedSimulationLock(
       harmony, thingType, nameof(Thing.SplitOff),
       new[] { typeof(int) });
     count += PatchWrappedSimulationLock(
       harmony, thingType, nameof(Thing.TryAbsorbStack),
       new[] { typeof(Thing), typeof(bool) });
+
+    // Serialize Verb.TryStartCastOn (6-arg target) so concurrent combat
+    // attacks cannot race on verb state, caster/target stances, stunner,
+    // or mid-cast death/despawn transitions.
+    count += PatchWrappedSimulationLock(
+      harmony,
+      typeof(Verb),
+      nameof(Verb.TryStartCastOn),
+      new[] {
+        typeof(LocalTargetInfo),
+        typeof(LocalTargetInfo),
+        typeof(bool),
+        typeof(bool),
+        typeof(bool),
+        typeof(bool)
+      });
 
     // Pawn_CarryTracker (serializes SplitOff -> ThingOwner.TryAdd so
     // concurrent stack mutations cannot cause TryAdd to return > 0 while
@@ -539,6 +560,20 @@ internal static partial class ParallelHazardGuards {
       nameof(Pawn_CarryTracker.TryStartCarry),
       nameof(Pawn_CarryTracker.TryDropCarriedThing),
       nameof(Pawn_CarryTracker.DestroyCarriedThing));
+
+    // Serialize stripping and recipe ingredient calculation so concurrent
+    // workers cannot interleave AnythingToStrip -> Strip, equipment/apparel/
+    // inventory drops, or faction notifications on corpses/pawns.
+    count += PatchWrappedSimulationLock(
+      harmony,
+      typeof(Pawn),
+      nameof(Pawn.Strip),
+      new[] { typeof(bool) });
+    count += PatchWrappedSimulationLock(
+      harmony,
+      typeof(Toils_Recipe),
+      "CalculateIngredients",
+      new[] { typeof(Job), typeof(Pawn) });
 
     // ListerMergeables (Level 2f RW lock + cached snapshot).
     count += PatchListerMergeablesConcurrentSafety(harmony);

@@ -96,7 +96,14 @@ public sealed class ParallelPawnTickModule : PatchModuleBase {
     "Pawn_WorkSettings",
     "WorkRoles",
     "PUAHSharedStorage",
-    "MoreMechanoidsWorkModes"
+    "MoreMechanoidsWorkModes",
+    "BeautyUtility",
+    "PawnDiedOrDownedThoughtsUtility",
+    "Hediff_Shambler",
+    "Corpse",
+    "Pawn_ApparelTracker",
+    "Pawn_InventoryTracker",
+    "Toils_Recipe"
   };
 
   /// <summary>

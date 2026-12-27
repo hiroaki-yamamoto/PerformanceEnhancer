@@ -91,7 +91,7 @@ internal static partial class ParallelHazardGuards {
     count += PatchDeferredMainThreadApis(harmony);
     count += PatchAbilityWarmupSymbol(harmony);
     count += PatchInteractionAndMoteSafety(harmony);
-    count += PatchMeditationSustainerNullSafety(harmony);
+    count += PatchSustainerMaintainNullSafety(harmony);
     count += PatchFleckManagerSafety(harmony);
     count += PatchBattleLogSafety(harmony);
     count += PatchTickListRegistration(harmony);

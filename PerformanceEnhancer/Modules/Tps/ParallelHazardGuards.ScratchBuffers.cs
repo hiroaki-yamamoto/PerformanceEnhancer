@@ -59,6 +59,15 @@ internal static partial class ParallelHazardGuards {
   private static List<EntityCodexEntryDef>? _vanillaAnomalyTmpCodexEntries;
   private static List<WorkTypeDef>? _vanillaWorkSettingsWtsByPrio;
   private static List<Thing>? _vanillaLtTmpMatchingFilter;
+  private static List<IntVec3>? _vanillaBeautyRelevantCells;
+  private static HashSet<Room>? _vanillaBeautyVisibleRooms;
+  private static HashSet<Thing>? _vanillaBeautyCountedThings;
+  private static List<IndividualThoughtToAdd>? _vanillaDeathTmpIndividual;
+  private static List<ThoughtToAddToAll>? _vanillaDeathTmpAllColonists;
+  private static List<Apparel>? _vanillaApparelTmpApparelList;
+  private static List<Apparel>? _vanillaApparelTmpApparel;
+  private static List<Thing>? _vanillaInvTmpThingList;
+  private static List<ThingDefCount>? _vanillaInvTmpItemsToKeep;
 
   private static FieldInfo? _preceptTmpThoughtsField;
   private static AccessTools.FieldRef<Precept, List<Thought_Situational>>?
@@ -146,11 +155,29 @@ internal static partial class ParallelHazardGuards {
   private static List<Thing>? _workerLtTmpMatchingFilter;
   [ThreadStatic]
   private static List<Pawn>? _workerResTmpReservers;
+  [ThreadStatic]
+  private static List<IntVec3>? _workerBeautyRelevantCells;
+  [ThreadStatic]
+  private static HashSet<Room>? _workerBeautyVisibleRooms;
+  [ThreadStatic]
+  private static HashSet<Thing>? _workerBeautyCountedThings;
+  [ThreadStatic]
+  private static List<IndividualThoughtToAdd>? _workerDeathTmpIndividual;
+  [ThreadStatic]
+  private static List<ThoughtToAddToAll>? _workerDeathTmpAllColonists;
+  [ThreadStatic]
+  private static List<Apparel>? _workerApparelTmpApparelList;
+  [ThreadStatic]
+  private static List<Apparel>? _workerApparelTmpApparel;
+  [ThreadStatic]
+  private static List<Thing>? _workerInvTmpThingList;
+  [ThreadStatic]
+  private static List<ThingDefCount>? _workerInvTmpItemsToKeep;
 
   private static int PatchAllScratchBuffers(Harmony harmony) {
     // Bind every static scratch field up front, then publish a single
     // immutable FrozenDictionary before applying any transpiler.
-    var builder = new Dictionary<FieldInfo, MethodInfo>(39);
+    var builder = new Dictionary<FieldInfo, MethodInfo>(48);
 
     Type healthTracker = typeof(Pawn_HealthTracker);
     BindRequiredScratch<List<Hediff>>(
@@ -297,6 +324,50 @@ internal static partial class ParallelHazardGuards {
       ref _vanillaLtTmpMatchingFilter,
       nameof(GetLtTmpMatchingFilter), builder);
 
+    Type beauty = typeof(BeautyUtility);
+    TryBindScratch<List<IntVec3>>(
+      beauty, "beautyRelevantCells",
+      ref _vanillaBeautyRelevantCells,
+      nameof(GetBeautyRelevantCells), builder);
+    TryBindScratch<HashSet<Room>>(
+      beauty, "visibleRooms",
+      ref _vanillaBeautyVisibleRooms,
+      nameof(GetBeautyVisibleRooms), builder);
+    TryBindScratch<HashSet<Thing>>(
+      beauty, "tempCountedThings",
+      ref _vanillaBeautyCountedThings,
+      nameof(GetBeautyCountedThings), builder);
+
+    Type deathThoughts = typeof(PawnDiedOrDownedThoughtsUtility);
+    TryBindScratch<List<IndividualThoughtToAdd>>(
+      deathThoughts, "tmpIndividualThoughtsToAdd",
+      ref _vanillaDeathTmpIndividual,
+      nameof(GetDeathTmpIndividual), builder);
+    TryBindScratch<List<ThoughtToAddToAll>>(
+      deathThoughts, "tmpAllColonistsThoughts",
+      ref _vanillaDeathTmpAllColonists,
+      nameof(GetDeathTmpAllColonists), builder);
+
+    Type apparelTracker = typeof(Pawn_ApparelTracker);
+    TryBindScratch<List<Apparel>>(
+      apparelTracker, "tmpApparelList",
+      ref _vanillaApparelTmpApparelList,
+      nameof(GetApparelTmpApparelList), builder);
+    TryBindScratch<List<Apparel>>(
+      apparelTracker, "tmpApparel",
+      ref _vanillaApparelTmpApparel,
+      nameof(GetApparelTmpApparel), builder);
+
+    Type invTracker = typeof(Pawn_InventoryTracker);
+    TryBindScratch<List<Thing>>(
+      invTracker, "tmpThingList",
+      ref _vanillaInvTmpThingList,
+      nameof(GetInvTmpThingList), builder);
+    TryBindScratch<List<ThingDefCount>>(
+      invTracker, "tmpItemsToKeep",
+      ref _vanillaInvTmpItemsToKeep,
+      nameof(GetInvTmpItemsToKeep), builder);
+
     Volatile.Write(ref _scratchFieldMap, builder.ToFrozenDictionary());
 
     Type patch = typeof(ParallelHazardGuards);
@@ -342,7 +413,12 @@ internal static partial class ParallelHazardGuards {
       (mv, "GetUpdatedAvailableVerbsList", new[] { typeof(bool) }),
       (workSettings, "CacheWorkGiversInOrder", Type.EmptyTypes),
       (listerThings, nameof(ListerThings.ThingsMatchingFilter),
-        new[] { typeof(ThingFilter) }));
+        new[] { typeof(ThingFilter) }),
+      (beauty, nameof(BeautyUtility.AverageBeautyPerceptible),
+        new[] { typeof(IntVec3), typeof(Map) }),
+      (beauty, nameof(BeautyUtility.FillBeautyRelevantCells),
+        new[] { typeof(IntVec3), typeof(Map) }),
+      (invTracker, "get_FirstUnloadableThing", Type.EmptyTypes));
 
     // Overload-wide scratch-buffer targets
     count += PatchAllScratchOverloads(
@@ -364,6 +440,28 @@ internal static partial class ParallelHazardGuards {
       harmony, tend, nameof(TendUtility.DoTend));
     count += PatchAllScratchOverloads(
       harmony, anomalyUtil, nameof(AnomalyUtility.GetCodexEntriesFor));
+    count += PatchAllScratchOverloads(
+      harmony, deathThoughts,
+      nameof(PawnDiedOrDownedThoughtsUtility.TryGiveThoughts));
+    count += PatchAllScratchOverloads(
+      harmony, deathThoughts,
+      nameof(PawnDiedOrDownedThoughtsUtility.BuildMoodThoughtsListString));
+    count += PatchAllScratchOverloads(
+      harmony, apparelTracker, nameof(Pawn_ApparelTracker.DropAll));
+    count += PatchAllScratchOverloads(
+      harmony, apparelTracker,
+      nameof(Pawn_ApparelTracker.MoveAllToInventory));
+    count += PatchAllScratchOverloads(
+      harmony, apparelTracker,
+      nameof(Pawn_ApparelTracker.Notify_LostBodyPart));
+    count += PatchAllScratchOverloads(
+      harmony, invTracker, "DropAllNearPawnHelper");
+    count += PatchNestedScratchCallbacks(
+      harmony, invTracker, "DropAllNearPawnHelper");
+    count += PatchAllScratchOverloads(
+      harmony, invTracker, nameof(Pawn_InventoryTracker.DropCount));
+    count += PatchAllScratchOverloads(
+      harmony, invTracker, nameof(Pawn_InventoryTracker.RemoveCount));
 
     // Instance scratch fields shared across pawns on a map or ideo
     count += PatchPreceptTmpThoughtsSafety(harmony);
@@ -416,11 +514,26 @@ internal static partial class ParallelHazardGuards {
     ClearList(_workerWorkSettingsWtsByPrio);
     ClearList(_workerLtTmpMatchingFilter);
     ClearList(_workerResTmpReservers);
+    ClearList(_workerBeautyRelevantCells);
+    ClearHashSet(_workerBeautyVisibleRooms);
+    ClearHashSet(_workerBeautyCountedThings);
+    ClearList(_workerDeathTmpIndividual);
+    ClearList(_workerDeathTmpAllColonists);
+    ClearList(_workerApparelTmpApparelList);
+    ClearList(_workerApparelTmpApparel);
+    ClearList(_workerInvTmpThingList);
+    ClearList(_workerInvTmpItemsToKeep);
   }
 
   private static void ClearList<T>(List<T>? list) {
     if (list != null && list.Count > 0) {
       list.Clear();
+    }
+  }
+
+  private static void ClearHashSet<T>(HashSet<T>? set) {
+    if (set != null && set.Count > 0) {
+      set.Clear();
     }
   }
 
@@ -477,6 +590,31 @@ internal static partial class ParallelHazardGuards {
     return HarmonyPatchHelper.PatchAllOverloads(
       harmony, target, name, typeof(ParallelHazardGuards),
       transpiler: nameof(TranspileStaticScratchFields));
+  }
+
+  private static int PatchNestedScratchCallbacks(
+    Harmony harmony,
+    Type ownerType,
+    string methodNameFragment) {
+    // Compiler-generated closures (e.g. DropAllNearPawnHelper's TryDrop
+    // post-drop callback) also read the owner's static scratch list and
+    // must receive the same TLS replacement transpiler as the outer method.
+    var transpiler = new HarmonyMethod(
+      typeof(ParallelHazardGuards), nameof(TranspileStaticScratchFields));
+    int count = 0;
+    Type[] nested = ownerType.GetNestedTypes(
+      BindingFlags.NonPublic | BindingFlags.Public);
+    for (int i = 0; i < nested.Length; i++) {
+      foreach (MethodInfo m in AccessTools.GetDeclaredMethods(nested[i])) {
+        if (!m.IsAbstract &&
+            !m.IsGenericMethodDefinition &&
+            m.Name.Contains(methodNameFragment, StringComparison.Ordinal)) {
+          harmony.Patch(m, transpiler: transpiler);
+          count++;
+        }
+      }
+    }
+    return count;
   }
 
   private static IEnumerable<CodeInstruction>
@@ -807,6 +945,51 @@ internal static partial class ParallelHazardGuards {
     ParallelTickContext.IsWorkerThread
       ? (_workerLtTmpMatchingFilter ??= new List<Thing>())
       : _vanillaLtTmpMatchingFilter!;
+
+  private static List<IntVec3> GetBeautyRelevantCells() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerBeautyRelevantCells ??= new List<IntVec3>())
+      : _vanillaBeautyRelevantCells!;
+
+  private static HashSet<Room> GetBeautyVisibleRooms() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerBeautyVisibleRooms ??= new HashSet<Room>())
+      : _vanillaBeautyVisibleRooms!;
+
+  private static HashSet<Thing> GetBeautyCountedThings() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerBeautyCountedThings ??= new HashSet<Thing>())
+      : _vanillaBeautyCountedThings!;
+
+  private static List<IndividualThoughtToAdd> GetDeathTmpIndividual() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerDeathTmpIndividual ??= new List<IndividualThoughtToAdd>())
+      : _vanillaDeathTmpIndividual!;
+
+  private static List<ThoughtToAddToAll> GetDeathTmpAllColonists() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerDeathTmpAllColonists ??= new List<ThoughtToAddToAll>())
+      : _vanillaDeathTmpAllColonists!;
+
+  private static List<Apparel> GetApparelTmpApparelList() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerApparelTmpApparelList ??= new List<Apparel>())
+      : _vanillaApparelTmpApparelList!;
+
+  private static List<Apparel> GetApparelTmpApparel() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerApparelTmpApparel ??= new List<Apparel>())
+      : _vanillaApparelTmpApparel!;
+
+  private static List<Thing> GetInvTmpThingList() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerInvTmpThingList ??= new List<Thing>())
+      : _vanillaInvTmpThingList!;
+
+  private static List<ThingDefCount> GetInvTmpItemsToKeep() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerInvTmpItemsToKeep ??= new List<ThingDefCount>())
+      : _vanillaInvTmpItemsToKeep!;
 
   // ---- SimplePool<T> thread safety (non-thread-safe Queue<T>) ----
 
