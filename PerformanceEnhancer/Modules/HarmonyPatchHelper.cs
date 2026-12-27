@@ -200,6 +200,35 @@ internal static class HarmonyPatchHelper {
       HasForeignOwner(info.Finalizers, self);
   }
 
+  /// <summary>
+  /// Returns <c>true</c> if any prefix, postfix, or finalizer in
+  /// <paramref name="info"/> has an owner starting with
+  /// <paramref name="ownerPrefix"/>.
+  /// </summary>
+  /// <param name="info">Patch metadata returned by Harmony.</param>
+  /// <param name="ownerPrefix">Ordinal owner ID prefix to match.</param>
+  /// <returns><c>true</c> when a matching owner is present.</returns>
+  public static bool HasOwnerPrefix(Patches info, string ownerPrefix) {
+    return CollectionHasOwnerPrefix(info.Prefixes, ownerPrefix) ||
+      CollectionHasOwnerPrefix(info.Postfixes, ownerPrefix) ||
+      CollectionHasOwnerPrefix(info.Finalizers, ownerPrefix);
+  }
+
+  private static bool CollectionHasOwnerPrefix(
+    ReadOnlyCollection<Patch>? patches,
+    string ownerPrefix) {
+    if (patches == null) {
+      return false;
+    }
+    for (int i = 0; i < patches.Count; i++) {
+      if (patches[i].owner.StartsWith(
+          ownerPrefix, StringComparison.Ordinal)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private static bool HasForeignOwner(
     ReadOnlyCollection<Patch>? patches,
     string selfOwner) {

@@ -199,7 +199,7 @@ public sealed class ReservationBucketIndex<TEntry> where TEntry : class {
     lock (_writeLock) {
       int count = entries.Count;
       if (count == 0) {
-        if (_count != 0 || !_buckets.IsEmpty) {
+        if (_count != 0) {
           Volatile.Write(
             ref _buckets,
             new ConcurrentDictionary<TargetKey, TEntry[]>(1, 16));
@@ -259,7 +259,7 @@ public sealed class ReservationBucketIndex<TEntry> where TEntry : class {
   /// </summary>
   public void Clear() {
     lock (_writeLock) {
-      if (_count == 0 && _buckets.IsEmpty) {
+      if (_count == 0) {
         return;
       }
       Volatile.Write(

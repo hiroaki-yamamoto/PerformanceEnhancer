@@ -146,14 +146,7 @@ public sealed class ParallelPawnTickModule : PatchModuleBase {
         string label = p.ToStringSafe();
         IntVec3 pos = p.Position;
         int id = p.thingIDNumber;
-        CommitQueue.Enqueue(() => {
-          string msg = $"Exception ticking {label} (at {pos}): {ex}";
-          if (Prefs.DevMode) {
-            Log.Error(msg);
-          } else {
-            Log.ErrorOnce(msg, id ^ 0x2277B91);
-          }
-        });
+        CommitQueue.Enqueue(() => LogTickError(label, pos, id, ex));
       } finally {
         ParallelHazardGuards.ClearWorkerBuffers();
       }
@@ -356,15 +349,21 @@ public sealed class ParallelPawnTickModule : PatchModuleBase {
       try {
         t.DoTick();
       } catch (Exception ex) {
-        string msg =
-          $"Exception ticking {t.ToStringSafe()} " +
-          $"(at {t.Position}): {ex}";
-        if (Prefs.DevMode) {
-          Log.Error(msg);
-        } else {
-          Log.ErrorOnce(msg, t.thingIDNumber ^ 0x2277B91);
-        }
+        LogTickError(t.ToStringSafe(), t.Position, t.thingIDNumber, ex);
       }
+    }
+  }
+
+  private static void LogTickError(
+    string label,
+    IntVec3 pos,
+    int thingId,
+    Exception ex) {
+    string msg = $"Exception ticking {label} (at {pos}): {ex}";
+    if (Prefs.DevMode) {
+      Log.Error(msg);
+    } else {
+      Log.ErrorOnce(msg, thingId ^ 0x2277B91);
     }
   }
 

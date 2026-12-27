@@ -30,22 +30,26 @@ internal sealed class ParallelWorkerPool {
   }
 
   private readonly Lock _growGate = new();
-  private readonly ManualResetEventSlim _batchDone = new(false);
+  private readonly object _doneGate = new();
   private WorkerSlot[] _workers = Array.Empty<WorkerSlot>();
   private IWorkBatch? _activeBatch;
   private long _generation;
   private int _remainingWorkers;
+  private int _mainWaiting;
 
   /// <summary>
   /// Executes <paramref name="batch"/> across up to
   /// <paramref name="totalParticipants"/> threads (the calling thread plus
   /// background workers) and blocks until every participant completes.
+  /// Callers must serialize concurrent <see cref="Execute"/> calls externally
+  /// (e.g., via <see cref="ParallelTickContext.TryEnterParallelPhase"/>).
   /// </summary>
   /// <param name="batch">Work batch to execute.</param>
   /// <param name="totalParticipants">
   /// Total concurrent threads including the calling thread (must be &gt;= 2).
   /// </param>
   public void Execute(IWorkBatch batch, int totalParticipants) {
+    ArgumentNullException.ThrowIfNull(batch);
     int workersToWake = Math.Max(1, totalParticipants - 1);
     WorkerSlot[] pool = EnsureWorkerCount(workersToWake);
 
@@ -53,7 +57,6 @@ internal sealed class ParallelWorkerPool {
     _generation = nextGen;
     Volatile.Write(ref _activeBatch, batch);
     Volatile.Write(ref _remainingWorkers, workersToWake);
-    _batchDone.Reset();
 
     // Wake the exact number of background workers needed for this batch.
     for (int i = 0; i < workersToWake; i++) {
@@ -103,8 +106,18 @@ internal sealed class ParallelWorkerPool {
       }
       spinner.SpinOnce(-1);
     }
-    while (Volatile.Read(ref _remainingWorkers) > 0) {
-      _batchDone.Wait();
+    lock (_doneGate) {
+      // Full barrier pairs with Interlocked.Decrement in WorkerMain so a
+      // finishing worker cannot miss _mainWaiting == 1 while we observe
+      // _remainingWorkers > 0.
+      Interlocked.Exchange(ref _mainWaiting, 1);
+      try {
+        while (Volatile.Read(ref _remainingWorkers) > 0) {
+          Monitor.Wait(_doneGate);
+        }
+      } finally {
+        Volatile.Write(ref _mainWaiting, 0);
+      }
     }
   }
 
@@ -131,8 +144,11 @@ internal sealed class ParallelWorkerPool {
       try {
         Volatile.Read(ref _activeBatch)?.RunWorkerLoop();
       } finally {
-        if (Interlocked.Decrement(ref _remainingWorkers) == 0) {
-          _batchDone.Set();
+        if (Interlocked.Decrement(ref _remainingWorkers) == 0 &&
+            Volatile.Read(ref _mainWaiting) != 0) {
+          lock (_doneGate) {
+            Monitor.PulseAll(_doneGate);
+          }
         }
       }
     }

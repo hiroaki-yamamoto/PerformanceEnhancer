@@ -226,9 +226,14 @@ public sealed class BeautyCellCacheModule : PatchModuleBase {
       return;
     }
     CellRect rect = GenAdj.OccupiedRect(position, rotation, size);
-    foreach (IntVec3 cell in rect) {
-      if (cell.InBounds(map)) {
-        grid.InvalidateCell(map.cellIndices.CellToIndex(cell));
+    int minX = Math.Max(0, rect.minX);
+    int maxX = Math.Min(map.Size.x - 1, rect.maxX);
+    int minZ = Math.Max(0, rect.minZ);
+    int maxZ = Math.Min(map.Size.z - 1, rect.maxZ);
+    CellIndices indices = map.cellIndices;
+    for (int z = minZ; z <= maxZ; z++) {
+      for (int x = minX; x <= maxX; x++) {
+        grid.InvalidateCell(indices.CellToIndex(x, z));
       }
     }
   }

@@ -14,6 +14,7 @@ public sealed class ListSnapshotCache<T> {
 
   private readonly ConcurrentDictionary<List<T>, List<T>> _snapshots =
     new(ReferenceEqualityComparer.Instance);
+  private int _populated;
 
   /// <summary>
   /// Returns a shared empty list when <paramref name="source"/> is empty, or
@@ -35,7 +36,10 @@ public sealed class ListSnapshotCache<T> {
       return cached;
     }
     var copy = new List<T>(source);
-    return _snapshots.GetOrAdd(source, copy);
+    Volatile.Write(ref _populated, 1);
+    List<T> result = _snapshots.GetOrAdd(source, copy);
+    Volatile.Write(ref _populated, 1);
+    return result;
   }
 
   /// <summary>
@@ -44,8 +48,10 @@ public sealed class ListSnapshotCache<T> {
   /// in-flight readers.
   /// </summary>
   public void Invalidate() {
-    if (!_snapshots.IsEmpty) {
-      _snapshots.Clear();
+    if (Volatile.Read(ref _populated) == 0) {
+      return;
     }
+    Volatile.Write(ref _populated, 0);
+    _snapshots.Clear();
   }
 }

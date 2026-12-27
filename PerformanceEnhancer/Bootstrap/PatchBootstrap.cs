@@ -21,19 +21,17 @@ public static class PatchBootstrap {
   /// <summary>Global module registry queried by the settings UI.</summary>
   public static PatchModuleRegistry Registry { get; } = new();
 
-  private static Harmony? _harmony;
-
   static PatchBootstrap() {
     try {
       OptimizationSettings settings = PerformanceEnhancerMod.Settings;
       settings.CaptureBootSnapshot();
 
       MissileGirlState compat = MissileGirlCompat.DetectOnce();
-      _harmony = new Harmony(HarmonyId);
+      var harmony = new Harmony(HarmonyId);
 
       RegisterModules();
-      Registry.ApplyAll(_harmony, settings, compat);
-      HookLifecycleResets(_harmony);
+      Registry.ApplyAll(harmony, settings, compat);
+      HookLifecycleResets(harmony);
 
       Log.Message(
         "[PerformanceEnhancer] Initialized. " +

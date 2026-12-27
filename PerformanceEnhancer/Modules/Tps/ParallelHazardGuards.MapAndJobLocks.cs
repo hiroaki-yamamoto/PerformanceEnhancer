@@ -634,8 +634,12 @@ internal static partial class ParallelHazardGuards {
     int count = 0;
 
     bool roomFastPath = TryBindRoomFastPath();
-    var simPrefix = new HarmonyMethod(patch, nameof(EnterRoomLock));
-    var simFinalizer = new HarmonyMethod(patch, nameof(ExitRoomLock));
+    var simPrefix = new HarmonyMethod(patch, nameof(EnterRoomLock)) {
+      priority = Priority.First
+    };
+    var simFinalizer = new HarmonyMethod(patch, nameof(ExitRoomLock)) {
+      priority = Priority.Last
+    };
     var writePrefix = new HarmonyMethod(
       patch, nameof(EnterSimAndRoomStatsWrite)) {
       priority = Priority.First
@@ -723,8 +727,12 @@ internal static partial class ParallelHazardGuards {
       }
     }
 
-    var prefix = new HarmonyMethod(patch, nameof(EnterMapPawnsReadLock));
-    var finalizer = new HarmonyMethod(patch, nameof(ExitMapPawnsReadLock));
+    var prefix = new HarmonyMethod(patch, nameof(EnterMapPawnsReadLock)) {
+      priority = Priority.First
+    };
+    var finalizer = new HarmonyMethod(patch, nameof(ExitMapPawnsReadLock)) {
+      priority = Priority.Last
+    };
     var pawnListPostfix = new HarmonyMethod(
       patch, nameof(SnapshotPawnListPostfix));
     var pawnReadOnlyPostfix = new HarmonyMethod(

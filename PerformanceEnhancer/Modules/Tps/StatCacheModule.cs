@@ -79,7 +79,8 @@ public sealed class StatCacheModule : PatchModuleBase {
       Type.EmptyTypes, patch, postfix: nameof(OnWorkerCacheClear));
     count += HarmonyPatchHelper.PatchRequired(
       harmony, typeof(StatWorker), nameof(StatWorker.ClearCacheForThing),
-      new[] { typeof(Thing) }, patch, postfix: nameof(OnWorkerCacheClear));
+      new[] { typeof(Thing) }, patch,
+      postfix: nameof(OnWorkerThingCacheClear));
 
     count += PawnStatInvalidationHooks.EnsureHooked(harmony);
 
@@ -100,6 +101,17 @@ public sealed class StatCacheModule : PatchModuleBase {
     if (WorkerCaches.TryGetValue(__instance, out WorkerCache? cache)) {
       Interlocked.Increment(ref cache.Version);
       cache.Values.Clear();
+    }
+  }
+
+  private static void OnWorkerThingCacheClear(StatWorker __instance) {
+    if (!_active || __instance == null) {
+      return;
+    }
+    if (WorkerCaches.TryGetValue(__instance, out WorkerCache? cache)) {
+      // Advance version in O(1) without locking all 16 shards; stale entries
+      // miss automatically and are overwritten on next lookup.
+      Interlocked.Increment(ref cache.Version);
     }
   }
 

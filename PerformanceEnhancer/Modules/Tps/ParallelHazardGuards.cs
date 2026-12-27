@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using HarmonyLib;
 using PerformanceEnhancer.Core.Parallel;
 using RimWorld;
@@ -282,65 +283,70 @@ internal static partial class ParallelHazardGuards {
     Harmony harmony,
     Type target,
     string name,
-    Type[] args) {
-    return HarmonyPatchHelper.PatchOptional(
+    Type[] args) =>
+    PatchWrappedGuardByName(
       harmony,
       target,
       name,
       args,
-      typeof(ParallelHazardGuards),
-      prefix: nameof(EnterSimulationLock),
-      finalizer: nameof(ExitSimulationLock),
-      prefixPriority: Priority.First,
-      finalizerPriority: Priority.Last);
-  }
+      nameof(EnterSimulationLock),
+      nameof(ExitSimulationLock));
 
   private static int PatchWrappedSimulationLockWithPostfix(
     Harmony harmony,
     Type target,
     string name,
     Type[] args,
-    string postfix) {
-    return HarmonyPatchHelper.PatchOptional(
+    string postfix) =>
+    PatchWrappedGuardByName(
       harmony,
       target,
       name,
       args,
-      typeof(ParallelHazardGuards),
-      prefix: nameof(EnterSimulationLock),
-      postfix: postfix,
-      finalizer: nameof(ExitSimulationLock),
-      prefixPriority: Priority.First,
-      finalizerPriority: Priority.Last);
-  }
+      nameof(EnterSimulationLock),
+      nameof(ExitSimulationLock),
+      postfix: postfix);
 
   private static int PatchAllWrappedSimulationLock(
     Harmony harmony,
     Type target,
-    string name) {
-    return HarmonyPatchHelper.PatchAllOverloads(
+    string name) =>
+    PatchAllWrappedGuard(
       harmony,
       target,
       name,
-      typeof(ParallelHazardGuards),
-      prefix: nameof(EnterSimulationLock),
-      finalizer: nameof(ExitSimulationLock),
-      prefixPriority: Priority.First,
-      finalizerPriority: Priority.Last);
-  }
+      nameof(EnterSimulationLock),
+      nameof(ExitSimulationLock));
 
   private static int PatchMethodsWrappedSimulationLock(
     Harmony harmony,
     Type target,
-    params ReadOnlySpan<string> methodNames) {
-    int count = 0;
-    for (int i = 0; i < methodNames.Length; i++) {
-      count += PatchAllWrappedSimulationLock(harmony, target, methodNames[i]);
-    }
-    return count;
-  }
+    params ReadOnlySpan<string> methodNames) =>
+    PatchMethodsWrappedGuard(
+      harmony,
+      target,
+      nameof(EnterSimulationLock),
+      nameof(ExitSimulationLock),
+      methodNames);
 
   // ---- Shared lock-order acquisition primitives ----
+
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  private static void EnterLock(Lock gate, out bool acquired) {
+    if (!ParallelTickContext.IsWorkerThread) {
+      acquired = false;
+      return;
+    }
+    gate.Enter();
+    acquired = true;
+  }
+
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  private static void ExitLock(Lock gate, bool acquired) {
+    if (acquired) {
+      gate.Exit();
+    }
+  }
 
   private static void EnterLevel1AndWrite(
     ReaderWriterLockSlim rw,
@@ -404,93 +410,39 @@ internal static partial class ParallelHazardGuards {
 
   // ---- Exception-safe lock/unlock handler pairs ----
 
-  private static void EnterSimulationLock(out bool __state) {
-    if (ParallelTickContext.IsWorkerThread) {
-      SimulationLock.Enter();
-      __state = true;
-      return;
-    }
-    __state = false;
-  }
+  private static void EnterSimulationLock(out bool __state) =>
+    EnterLock(SimulationLock, out __state);
 
-  private static void ExitSimulationLock(bool __state) {
-    if (__state) {
-      SimulationLock.Exit();
-    }
-  }
+  private static void ExitSimulationLock(bool __state) =>
+    ExitLock(SimulationLock, __state);
 
-  private static void EnterJobPoolLock(out bool __state) {
-    if (ParallelTickContext.IsWorkerThread) {
-      JobPoolLock.Enter();
-      __state = true;
-      return;
-    }
-    __state = false;
-  }
+  private static void EnterJobPoolLock(out bool __state) =>
+    EnterLock(JobPoolLock, out __state);
 
-  private static void ExitJobPoolLock(bool __state) {
-    if (__state) {
-      JobPoolLock.Exit();
-    }
-  }
+  private static void ExitJobPoolLock(bool __state) =>
+    ExitLock(JobPoolLock, __state);
 
-  private static void EnterTickListLock(out bool __state) {
-    if (ParallelTickContext.IsWorkerThread) {
-      TickListLock.Enter();
-      __state = true;
-      return;
-    }
-    __state = false;
-  }
+  private static void EnterTickListLock(out bool __state) =>
+    EnterLock(TickListLock, out __state);
 
-  private static void ExitTickListLock(bool __state) {
-    if (__state) {
-      TickListLock.Exit();
-    }
-  }
+  private static void ExitTickListLock(bool __state) =>
+    ExitLock(TickListLock, __state);
 
-  private static void EnterMapDrawerLock(out bool __state) {
-    if (ParallelTickContext.IsWorkerThread) {
-      MapDrawerLock.Enter();
-      __state = true;
-      return;
-    }
-    __state = false;
-  }
+  private static void EnterMapDrawerLock(out bool __state) =>
+    EnterLock(MapDrawerLock, out __state);
 
-  private static void ExitMapDrawerLock(bool __state) {
-    if (__state) {
-      MapDrawerLock.Exit();
-    }
-  }
+  private static void ExitMapDrawerLock(bool __state) =>
+    ExitLock(MapDrawerLock, __state);
 
-  private static void EnterBattleLogLock(out bool __state) {
-    if (ParallelTickContext.IsWorkerThread) {
-      BattleLogLock.Enter();
-      __state = true;
-      return;
-    }
-    __state = false;
-  }
+  private static void EnterBattleLogLock(out bool __state) =>
+    EnterLock(BattleLogLock, out __state);
 
-  private static void ExitBattleLogLock(bool __state) {
-    if (__state) {
-      BattleLogLock.Exit();
-    }
-  }
+  private static void ExitBattleLogLock(bool __state) =>
+    ExitLock(BattleLogLock, __state);
 
-  private static void EnterRealtimeMoteLock(out bool __state) {
-    if (ParallelTickContext.IsWorkerThread) {
-      RealtimeMoteLock.Enter();
-      __state = true;
-      return;
-    }
-    __state = false;
-  }
+  private static void EnterRealtimeMoteLock(out bool __state) =>
+    EnterLock(RealtimeMoteLock, out __state);
 
-  private static void ExitRealtimeMoteLock(bool __state) {
-    if (__state) {
-      RealtimeMoteLock.Exit();
-    }
-  }
+  private static void ExitRealtimeMoteLock(bool __state) =>
+    ExitLock(RealtimeMoteLock, __state);
 }

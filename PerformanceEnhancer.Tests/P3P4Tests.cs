@@ -324,11 +324,16 @@ public sealed class P3P4Tests {
     Assert.Equal(new[] { 10, 20, 30 }, snap1);
 
     cache.Invalidate();
+    cache.Invalidate(); // idempotent empty fast path
     live.Add(40);
     List<int> snap3 = cache.GetOrCreate(live);
     Assert.NotSame(snap1, snap3);
     Assert.Equal(new[] { 10, 20, 30 }, snap1);
     Assert.Equal(new[] { 10, 20, 30, 40 }, snap3);
+    cache.Invalidate();
+    List<int> snap4 = cache.GetOrCreate(live);
+    Assert.NotSame(snap3, snap4);
+    Assert.Equal(new[] { 10, 20, 30, 40 }, snap4);
   }
 
   [Fact]
@@ -360,7 +365,7 @@ public sealed class P3P4Tests {
     for (int r = 0; r < readers.Length; r++) {
       readers[r] = Task.Run(() => {
         while (Volatile.Read(ref stop) == 0) {
-          IReadOnlyList<int> snapshot;
+          List<int> snapshot;
           rw.EnterReadLock();
           try {
             snapshot = cache.GetOrCreate(live);
@@ -429,5 +434,78 @@ public sealed class P3P4Tests {
       Assert.True(sum >= 0);
     });
     Assert.Equal(11, counts.Count);
+  }
+
+  [Fact]
+  public void ParallelPawnDispatcherAlternatesCoreCountsWithoutStalling() {
+    ParallelTickContext.ResetStats();
+    var queue = new DeferredCommitQueue();
+    int[] items = Enumerable.Range(1, 32).ToArray();
+    int maxCores = Math.Min(4, Math.Max(2, Environment.ProcessorCount));
+    int processed = 0;
+
+    for (int i = 0; i < 40; i++) {
+      int cores = (i & 1) == 0 ? maxCores : 2;
+      bool used = ParallelPawnDispatcher.Dispatch(
+        items,
+        tick: i + 1,
+        maxDegreeOfParallelism: cores,
+        idSelector: static x => x,
+        action: x => {
+          if ((x & 3) == 0) {
+            Thread.SpinWait(2_000);
+          }
+          Interlocked.Increment(ref processed);
+        },
+        commitQueue: queue);
+      Assert.True(used);
+    }
+
+    Assert.Equal(40 * 32, processed);
+    Assert.Equal(0, ParallelTickContext.TotalErrors);
+  }
+
+  [Fact]
+  public void ReentrantCapacityCacheSupportsRecursiveWriteReadWritePattern() {
+    var simLock = new Lock();
+    using var rwLock = new ReaderWriterLockSlim(
+      LockRecursionPolicy.SupportsRecursion);
+    var values = new Dictionary<int, float>();
+
+    float ReadOrCompute(int key) {
+      rwLock.EnterReadLock();
+      try {
+        if (values.TryGetValue(key, out float hit)) {
+          return hit;
+        }
+      } finally {
+        rwLock.ExitReadLock();
+      }
+
+      simLock.Enter();
+      try {
+        rwLock.EnterWriteLock();
+        try {
+          if (values.TryGetValue(key, out float hit)) {
+            return hit;
+          }
+          // Recursive dependent lookup (mirrors Moving -> Consciousness).
+          float dep = key > 0 ? ReadOrCompute(key - 1) : 1f;
+          float computed = dep + 0.5f;
+          values[key] = computed;
+          return computed;
+        } finally {
+          rwLock.ExitWriteLock();
+        }
+      } finally {
+        simLock.Exit();
+      }
+    }
+
+    Parallel.For(0, 64, i => {
+      int key = i % 10;
+      float val = ReadOrCompute(key);
+      Assert.Equal(1f + (key + 1) * 0.5f, val);
+    });
   }
 }

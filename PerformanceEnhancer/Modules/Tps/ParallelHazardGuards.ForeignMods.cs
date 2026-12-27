@@ -68,7 +68,7 @@ internal static partial class ParallelHazardGuards {
       new[] { typeof(Pawn) });
   }
 
-  // ---- Missile Girl (vr.missilegirl): shared BeautyUtility_Patch.curPawn ----
+  // ---- Missile Girl (vr.missilegirl): BeautyUtility_Patch.curPawn ----
 
   private static int PatchMissileGirlBeautyCurPawnSafety(Harmony harmony) {
     Type? beautyPatch = AccessTools.TypeByName(
@@ -467,7 +467,8 @@ internal static partial class ParallelHazardGuards {
       }
       Patches? info = Harmony.GetPatchInfo(method);
       if (info == null ||
-          !HasOwnerPrefix(info, "sugarcube.puahsharedstorage")) {
+          !HarmonyPatchHelper.HasOwnerPrefix(
+            info, "sugarcube.puahsharedstorage")) {
         continue;
       }
       harmony.Patch(method, prefix: prefix, finalizer: finalizer);
@@ -475,34 +476,6 @@ internal static partial class ParallelHazardGuards {
     }
 
     return count;
-  }
-
-  private static bool HasOwnerPrefix(Patches info, string ownerPrefix) {
-    if (info.Prefixes != null) {
-      for (int i = 0; i < info.Prefixes.Count; i++) {
-        if (info.Prefixes[i].owner.StartsWith(
-            ownerPrefix, StringComparison.Ordinal)) {
-          return true;
-        }
-      }
-    }
-    if (info.Postfixes != null) {
-      for (int i = 0; i < info.Postfixes.Count; i++) {
-        if (info.Postfixes[i].owner.StartsWith(
-            ownerPrefix, StringComparison.Ordinal)) {
-          return true;
-        }
-      }
-    }
-    if (info.Finalizers != null) {
-      for (int i = 0; i < info.Finalizers.Count; i++) {
-        if (info.Finalizers[i].owner.StartsWith(
-            ownerPrefix, StringComparison.Ordinal)) {
-          return true;
-        }
-      }
-    }
-    return false;
   }
 
   // ---- More Mechanoids Work Modes (WVC_WorkModes): static caches ----

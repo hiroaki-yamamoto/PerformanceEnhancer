@@ -17,10 +17,13 @@ namespace PerformanceEnhancer.Modules.Tps;
 /// <see cref="FrozenDictionary{TKey,TVal}"/>.
 /// </summary>
 internal static partial class ParallelHazardGuards {
-  // Immutable-after-ApplyAll map of static scratch FieldInfo -> TLS getter
+  // Immutable-after-ApplyAll maps of scratch FieldInfo -> TLS getter
   // MethodInfo so Harmony re-patching at runtime is always lock-free and safe.
   private static FrozenDictionary<FieldInfo, MethodInfo> _scratchFieldMap =
     FrozenDictionary<FieldInfo, MethodInfo>.Empty;
+  private static FrozenDictionary<FieldInfo, MethodInfo>
+    _instanceScratchFieldMap =
+      FrozenDictionary<FieldInfo, MethodInfo>.Empty;
 
   // Captured vanilla static scratch-field instances (initialized once).
   private static List<Hediff>? _vanillaTmpHediffs;
@@ -69,11 +72,9 @@ internal static partial class ParallelHazardGuards {
   private static List<Thing>? _vanillaInvTmpThingList;
   private static List<ThingDefCount>? _vanillaInvTmpItemsToKeep;
 
-  private static FieldInfo? _preceptTmpThoughtsField;
   private static AccessTools.FieldRef<Precept, List<Thought_Situational>>?
     _preceptTmpThoughtsRef;
 
-  private static FieldInfo? _resTmpReserversField;
   private static AccessTools.FieldRef<ReservationManager, List<Pawn>>?
     _resTmpReserversRef;
   private static bool _reservationTmpReserversIsolated;
@@ -464,18 +465,14 @@ internal static partial class ParallelHazardGuards {
       harmony, invTracker, nameof(Pawn_InventoryTracker.RemoveCount));
 
     // Instance scratch fields shared across pawns on a map or ideo
-    count += PatchPreceptTmpThoughtsSafety(harmony);
-    count += PatchReservationTmpReserversSafety(harmony);
+    count += PatchInstanceScratchBuffers(harmony);
 
     return count;
   }
 
   private static void ClearWorkerScratchBuffers() {
     ClearList(_workerTmpHediffs);
-    if (_workerTmpRemovedHediffs != null &&
-        _workerTmpRemovedHediffs.Count > 0) {
-      _workerTmpRemovedHediffs.Clear();
-    }
+    ClearHashSet(_workerTmpRemovedHediffs);
     ClearList(_workerHsTmpInjuredParts);
     ClearList(_workerHsTmpNaturallyHealing);
     ClearList(_workerThTmpThoughts);
@@ -501,9 +498,7 @@ internal static partial class ParallelHazardGuards {
     ClearList(_workerSruTmpSpouses);
     ClearList(_workerSruTmpLoveRelations);
     ClearList(_workerSruTmpLoveClusterPawns);
-    if (_workerSruTmpStack != null && _workerSruTmpStack.Count > 0) {
-      _workerSruTmpStack.Clear();
-    }
+    ClearStack(_workerSruTmpStack);
     ClearList(_workerLpruTmpExistingPartners);
     ClearList(_workerBedTmpInteractionCells);
     ClearList(_workerTendTmpHediffs);
@@ -534,6 +529,12 @@ internal static partial class ParallelHazardGuards {
   private static void ClearHashSet<T>(HashSet<T>? set) {
     if (set != null && set.Count > 0) {
       set.Clear();
+    }
+  }
+
+  private static void ClearStack<T>(Stack<T>? stack) {
+    if (stack != null && stack.Count > 0) {
+      stack.Clear();
     }
   }
 
@@ -662,43 +663,74 @@ internal static partial class ParallelHazardGuards {
     }
   }
 
-  // ---- Precept.tmpSituationalThoughts (shared across Ideo members) ----
+  // ---- Shared instance scratch fields (Precept & ReservationManager) ----
 
-  private static int PatchPreceptTmpThoughtsSafety(Harmony harmony) {
-    FieldInfo? field = AccessTools.Field(
+  private static int PatchInstanceScratchBuffers(Harmony harmony) {
+    _reservationTmpReserversIsolated = false;
+    var builder = new Dictionary<FieldInfo, MethodInfo>(2);
+
+    FieldInfo? preceptField = AccessTools.Field(
       typeof(Precept), "tmpSituationalThoughts");
-    if (field == null) {
-      return 0;
+    if (preceptField != null) {
+      _preceptTmpThoughtsRef =
+        AccessTools.FieldRefAccess<Precept, List<Thought_Situational>>(
+          "tmpSituationalThoughts");
+      builder[preceptField] = HarmonyPatchHelper.RequireMethod(
+        typeof(ParallelHazardGuards), nameof(GetPreceptTmpThoughts));
     }
-    _preceptTmpThoughtsField = field;
-    _preceptTmpThoughtsRef =
-      AccessTools.FieldRefAccess<Precept, List<Thought_Situational>>(
-        "tmpSituationalThoughts");
 
-    Type[] types = {
-      typeof(Precept),
-      typeof(Precept_Building),
-      typeof(Precept_Role)
-    };
-    int count = 0;
-    for (int i = 0; i < types.Length; i++) {
-      count += HarmonyPatchHelper.PatchAllOverloads(
-        harmony,
-        types[i],
-        nameof(Precept.SituationThoughtsToAdd),
-        typeof(ParallelHazardGuards),
-        transpiler: nameof(TranspilePreceptTmpThoughts));
+    FieldInfo? resField = AccessTools.Field(
+      typeof(ReservationManager), "tmpReservers");
+    if (resField != null) {
+      _resTmpReserversRef =
+        AccessTools.FieldRefAccess<ReservationManager, List<Pawn>>(
+          "tmpReservers");
+      builder[resField] = HarmonyPatchHelper.RequireMethod(
+        typeof(ParallelHazardGuards), nameof(GetReservationTmpReservers));
     }
+
+    Volatile.Write(
+      ref _instanceScratchFieldMap, builder.ToFrozenDictionary());
+
+    int count = 0;
+    if (preceptField != null) {
+      Type[] types = {
+        typeof(Precept),
+        typeof(Precept_Building),
+        typeof(Precept_Role)
+      };
+      for (int i = 0; i < types.Length; i++) {
+        count += HarmonyPatchHelper.PatchAllOverloads(
+          harmony,
+          types[i],
+          nameof(Precept.SituationThoughtsToAdd),
+          typeof(ParallelHazardGuards),
+          transpiler: nameof(TranspileInstanceScratchFields));
+      }
+    }
+
+    if (resField != null) {
+      int resCount = HarmonyPatchHelper.PatchAllOverloads(
+        harmony,
+        typeof(ReservationManager),
+        nameof(ReservationManager.CanReserve),
+        typeof(ParallelHazardGuards),
+        transpiler: nameof(TranspileInstanceScratchFields));
+      _reservationTmpReserversIsolated = resCount > 0;
+      count += resCount;
+    }
+
     return count;
   }
 
-  private static IEnumerable<CodeInstruction> TranspilePreceptTmpThoughts(
+  private static IEnumerable<CodeInstruction> TranspileInstanceScratchFields(
     IEnumerable<CodeInstruction> instructions) {
-    FieldInfo field = _preceptTmpThoughtsField!;
-    MethodInfo getter = HarmonyPatchHelper.RequireMethod(
-      typeof(ParallelHazardGuards), nameof(GetPreceptTmpThoughts));
+    FrozenDictionary<FieldInfo, MethodInfo> map =
+      Volatile.Read(ref _instanceScratchFieldMap);
     foreach (CodeInstruction instr in instructions) {
-      if (instr.opcode == OpCodes.Ldfld && Equals(instr.operand, field)) {
+      if (instr.opcode == OpCodes.Ldfld &&
+          instr.operand is FieldInfo field &&
+          map.TryGetValue(field, out MethodInfo? getter)) {
         yield return new CodeInstruction(OpCodes.Call, getter) {
           labels = instr.labels,
           blocks = instr.blocks
@@ -714,48 +746,6 @@ internal static partial class ParallelHazardGuards {
     ParallelTickContext.IsWorkerThread
       ? (_workerPreceptTmpThoughts ??= new List<Thought_Situational>())
       : _preceptTmpThoughtsRef!(instance);
-
-  // ---- ReservationManager.tmpReservers (shared per-map instance field) ----
-
-  private static int PatchReservationTmpReserversSafety(Harmony harmony) {
-    _reservationTmpReserversIsolated = false;
-    FieldInfo? field = AccessTools.Field(
-      typeof(ReservationManager), "tmpReservers");
-    if (field == null) {
-      return 0;
-    }
-    _resTmpReserversField = field;
-    _resTmpReserversRef =
-      AccessTools.FieldRefAccess<ReservationManager, List<Pawn>>(
-        "tmpReservers");
-
-    int count = HarmonyPatchHelper.PatchAllOverloads(
-      harmony,
-      typeof(ReservationManager),
-      nameof(ReservationManager.CanReserve),
-      typeof(ParallelHazardGuards),
-      transpiler: nameof(TranspileReservationTmpReservers));
-    _reservationTmpReserversIsolated = count > 0;
-    return count;
-  }
-
-  private static IEnumerable<CodeInstruction>
-    TranspileReservationTmpReservers(
-      IEnumerable<CodeInstruction> instructions) {
-    FieldInfo field = _resTmpReserversField!;
-    MethodInfo getter = HarmonyPatchHelper.RequireMethod(
-      typeof(ParallelHazardGuards), nameof(GetReservationTmpReservers));
-    foreach (CodeInstruction instr in instructions) {
-      if (instr.opcode == OpCodes.Ldfld && Equals(instr.operand, field)) {
-        yield return new CodeInstruction(OpCodes.Call, getter) {
-          labels = instr.labels,
-          blocks = instr.blocks
-        };
-        continue;
-      }
-      yield return instr;
-    }
-  }
 
   private static List<Pawn> GetReservationTmpReservers(
     ReservationManager instance) =>

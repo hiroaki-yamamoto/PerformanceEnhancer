@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
@@ -81,6 +82,17 @@ internal static partial class ParallelHazardGuards {
     ListerMergeablesSnapshots.Clear();
     ReservationSnapshots.Clear();
     PatherLocks.Clear();
+  }
+
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  private static void InvalidateSnapshot<TOwner, TItem>(
+    ConditionalWeakTable<TOwner, ListSnapshotCache<TItem>> table,
+    TOwner? instance)
+    where TOwner : class {
+    if (instance != null &&
+        table.TryGetValue(instance, out ListSnapshotCache<TItem>? cache)) {
+      cache.Invalidate();
+    }
   }
 
   // ---- Level 3a: ThingGrid concurrent reads ----
@@ -219,22 +231,14 @@ internal static partial class ParallelHazardGuards {
     ListerThings __instance,
     out bool __state) {
     EnterLevel1AndWrite(ListerThingsLock, out __state);
-    if (__instance != null &&
-        ListerThingsSnapshots.TryGetValue(
-          __instance, out ListSnapshotCache<Thing>? cache)) {
-      cache.Invalidate();
-    }
+    InvalidateSnapshot(ListerThingsSnapshots, __instance);
   }
 
   private static void ExitSimAndListerThingsWrite(
     ListerThings __instance,
     bool __state) {
     try {
-      if (__instance != null &&
-          ListerThingsSnapshots.TryGetValue(
-            __instance, out ListSnapshotCache<Thing>? cache)) {
-        cache.Invalidate();
-      }
+      InvalidateSnapshot(ListerThingsSnapshots, __instance);
     } finally {
       ExitLevel1AndWrite(ListerThingsLock, __state);
     }
@@ -278,7 +282,7 @@ internal static partial class ParallelHazardGuards {
 
     count += PatchWrappedGuardByName(
       harmony, pf, nameof(Pawn_PathFollower.PatherTick), Type.EmptyTypes,
-      nameof(PrefixPatherTick), nameof(ExitPatherTick));
+      nameof(PrefixPatherTick), nameof(ExitSimAndPatherLock));
 
     count += PatchMethodsWrappedGuard(
       harmony,
@@ -322,7 +326,11 @@ internal static partial class ParallelHazardGuards {
     if (trySetMove == null ||
         willCollide == null ||
         atDest == null ||
-        costThisTick == null) {
+        costThisTick == null ||
+        HarmonyPatchHelper.HasForeignPatches(trySetMove) ||
+        HarmonyPatchHelper.HasForeignPatches(willCollide) ||
+        HarmonyPatchHelper.HasForeignPatches(atDest) ||
+        HarmonyPatchHelper.HasForeignPatches(costThisTick)) {
       return false;
     }
 
@@ -428,17 +436,6 @@ internal static partial class ParallelHazardGuards {
       pawn.stances != null;
   }
 
-  private static void ExitPatherTick(Lock? __state) {
-    if (__state == null) {
-      return;
-    }
-    try {
-      __state.Exit();
-    } finally {
-      SimulationLock.Exit();
-    }
-  }
-
   private static bool TryRunPatherTickFastPath(Pawn_PathFollower pather) {
     Pawn? pawn = _patherPawnRef!(pather);
     if (pawn == null ||
@@ -459,8 +456,7 @@ internal static partial class ParallelHazardGuards {
       return false;
     }
 
-    Pawn_StanceTracker? stances = pawn.stances;
-    if (stances != null && stances.FullBodyBusy) {
+    if (pawn.stances.FullBodyBusy) {
       _patherTrySetMovePercent!(pather);
       return true;
     }
@@ -590,7 +586,8 @@ internal static partial class ParallelHazardGuards {
     int cachedEnumValue;
     try {
       cachedEnumValue = Convert.ToInt32(
-        Enum.Parse(cacheStatusType, "Cached"));
+        Enum.Parse(cacheStatusType, "Cached"),
+        CultureInfo.InvariantCulture);
     } catch {
       return null;
     }
@@ -713,17 +710,12 @@ internal static partial class ParallelHazardGuards {
       }
     }
 
-    SimulationLock.Enter();
-    __state = true;
+    EnterLevel1AndWrite(CapacityCacheLock, out __state);
     return true;
   }
 
-  private static void ExitCapacityGetLevel(bool __state) {
-    if (__state) {
-      Interlocked.MemoryBarrier();
-      SimulationLock.Exit();
-    }
-  }
+  private static void ExitCapacityGetLevel(bool __state) =>
+    ExitLevel1AndWrite(CapacityCacheLock, __state);
 
   private static void EnterSimAndCapacityWrite(out bool __state) =>
     EnterLevel1AndWrite(CapacityCacheLock, out __state);
@@ -817,22 +809,14 @@ internal static partial class ParallelHazardGuards {
     MapPawns __instance,
     out bool __state) {
     EnterLevel1AndWrite(MapPawnsSpawnedLock, out __state);
-    if (__instance != null &&
-        MapPawnsSpawnedSnapshots.TryGetValue(
-          __instance, out ListSnapshotCache<Pawn>? cache)) {
-      cache.Invalidate();
-    }
+    InvalidateSnapshot(MapPawnsSpawnedSnapshots, __instance);
   }
 
   private static void ExitSimAndMapPawnsSpawnedWrite(
     MapPawns __instance,
     bool __state) {
     try {
-      if (__instance != null &&
-          MapPawnsSpawnedSnapshots.TryGetValue(
-            __instance, out ListSnapshotCache<Pawn>? cache)) {
-        cache.Invalidate();
-      }
+      InvalidateSnapshot(MapPawnsSpawnedSnapshots, __instance);
     } finally {
       ExitLevel1AndWrite(MapPawnsSpawnedLock, __state);
     }
@@ -987,24 +971,14 @@ internal static partial class ParallelHazardGuards {
     ReservationManager __instance,
     out bool __state) {
     EnterLevel1AndWrite(ReservationLock, out __state);
-    if (__instance != null &&
-        ReservationSnapshots.TryGetValue(
-          __instance,
-          out ListSnapshotCache<ReservationManager.Reservation>? cache)) {
-      cache.Invalidate();
-    }
+    InvalidateSnapshot(ReservationSnapshots, __instance);
   }
 
   private static void ExitSimAndReservationManagerWrite(
     ReservationManager __instance,
     bool __state) {
     try {
-      if (__instance != null &&
-          ReservationSnapshots.TryGetValue(
-            __instance,
-            out ListSnapshotCache<ReservationManager.Reservation>? cache)) {
-        cache.Invalidate();
-      }
+      InvalidateSnapshot(ReservationSnapshots, __instance);
     } finally {
       ExitLevel1AndWrite(ReservationLock, __state);
     }
@@ -1246,22 +1220,14 @@ internal static partial class ParallelHazardGuards {
     ListerMergeables __instance,
     out bool __state) {
     EnterLevel1AndWrite(ListerMergeablesLock, out __state);
-    if (__instance != null &&
-        ListerMergeablesSnapshots.TryGetValue(
-          __instance, out ListSnapshotCache<Thing>? cache)) {
-      cache.Invalidate();
-    }
+    InvalidateSnapshot(ListerMergeablesSnapshots, __instance);
   }
 
   private static void ExitSimAndListerMergeablesWrite(
     ListerMergeables __instance,
     bool __state) {
     try {
-      if (__instance != null &&
-          ListerMergeablesSnapshots.TryGetValue(
-            __instance, out ListSnapshotCache<Thing>? cache)) {
-        cache.Invalidate();
-      }
+      InvalidateSnapshot(ListerMergeablesSnapshots, __instance);
     } finally {
       ExitLevel1AndWrite(ListerMergeablesLock, __state);
     }
