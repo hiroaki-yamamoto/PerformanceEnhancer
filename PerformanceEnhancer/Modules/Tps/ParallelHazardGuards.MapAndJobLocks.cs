@@ -333,17 +333,9 @@ internal static partial class ParallelHazardGuards {
     // Pawn_PathFollower (Level 2a per-instance lock + PatherTick fast path).
     count += PatchPathFollowerConcurrentSafety(harmony);
 
-    // PathFinder & PawnPathPool (GetPath reads MapPawns)
-    count += PatchMethodsWrappedSimulationLock(
-      harmony,
-      typeof(PathFinder),
-      nameof(PathFinder.FindPathNow),
-      nameof(PathFinder.PushRequest));
-    count += PatchMethodsWrappedSimulationLock(
-      harmony,
-      typeof(PawnPathPool),
-      nameof(PawnPathPool.GetPath),
-      "ReturnPath");
+    // PathFinder & PawnPathPool (task-parallel A*, leaf QueueLock, leaf
+    // PawnPathPoolLock; see ParallelHazardGuards.PathFinding.cs).
+    count += PatchPathFinderTaskParallelSafety(harmony);
 
     // Reachability (per-map mutable BFS state)
     Type reach = typeof(Reachability);
