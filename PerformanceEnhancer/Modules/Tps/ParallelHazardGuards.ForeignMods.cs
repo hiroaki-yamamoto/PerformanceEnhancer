@@ -42,6 +42,7 @@ internal static partial class ParallelHazardGuards {
     count += PatchPuahSharedStorageSafety(harmony);
     count += PatchMoreMechanoidsWorkModesSafety(harmony);
     count += PatchFindAndTradeSafety(harmony);
+    count += PatchBulkLoadForTransportersSafety(harmony);
     return count;
   }
 
@@ -591,5 +592,27 @@ internal static partial class ParallelHazardGuards {
       _findAndTradeDoTradeShips!(socialPawn);
     });
     return false;
+  }
+
+  // ---- Bulk Load For Transporters (Ilarion.BulkLoadForTransporters) ----
+
+  private static int PatchBulkLoadForTransportersSafety(Harmony harmony) {
+    int count = 0;
+
+    Type? adapter = AccessTools.TypeByName(
+      "BulkLoadForTransporters.Core.Adapters.LoadTransportersAdapter");
+    if (adapter != null) {
+      count += PatchAllWrappedSimulationLock(
+        harmony, adapter, "GetTransferables");
+    }
+
+    Type? util = AccessTools.TypeByName(
+      "BulkLoadForTransporters.Core.Utils.WorkGiver_Utility");
+    if (util != null) {
+      count += PatchAllWrappedSimulationLock(
+        harmony, util, "HasPotentialBulkWork");
+    }
+
+    return count;
   }
 }

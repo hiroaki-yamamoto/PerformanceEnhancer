@@ -122,6 +122,20 @@ internal static partial class ParallelHazardGuards {
       typeof(JobGiver_OptimizeApparel),
       nameof(JobGiver_OptimizeApparel.TryCreateRecolorJob));
 
+    // LoadTransportersJobUtility and EnterPortalUtility both mutate static
+    // neededThings / tmpAlreadyLoading collections (and First/Last wrapping
+    // also covers BulkLoadForTransporters' HasJobOnTransporter prefix).
+    count += PatchMethodsWrappedSimulationLock(
+      harmony,
+      typeof(LoadTransportersJobUtility),
+      nameof(LoadTransportersJobUtility.HasJobOnTransporter),
+      nameof(LoadTransportersJobUtility.FindThingToLoad));
+    count += PatchMethodsWrappedSimulationLock(
+      harmony,
+      typeof(EnterPortalUtility),
+      nameof(EnterPortalUtility.HasJobOnPortal),
+      nameof(EnterPortalUtility.FindThingToLoad));
+
     return count;
   }
 
