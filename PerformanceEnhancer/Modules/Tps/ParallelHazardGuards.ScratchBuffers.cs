@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Reflection.Emit;
 using HarmonyLib;
 using PerformanceEnhancer.Core.Parallel;
+using PerformanceEnhancer.Core.Pools;
 using RimWorld;
 using Verse;
 using Verse.AI;
@@ -71,6 +72,8 @@ internal static partial class ParallelHazardGuards {
   private static List<Apparel>? _vanillaApparelTmpApparel;
   private static List<Thing>? _vanillaInvTmpThingList;
   private static List<ThingDefCount>? _vanillaInvTmpItemsToKeep;
+  private static List<ThinkNode>? _vanillaPrioritySorterWorking;
+  private static List<ThinkNode>? _vanillaThinkNodeRandomTemp;
 
   private static AccessTools.FieldRef<Precept, List<Thought_Situational>>?
     _preceptTmpThoughtsRef;
@@ -174,6 +177,10 @@ internal static partial class ParallelHazardGuards {
   private static List<Thing>? _workerInvTmpThingList;
   [ThreadStatic]
   private static List<ThingDefCount>? _workerInvTmpItemsToKeep;
+  [ThreadStatic]
+  private static List<ThinkNode>? _workerPrioritySorterWorking;
+  [ThreadStatic]
+  private static List<ThinkNode>? _workerThinkNodeRandomTemp;
 
   private static int PatchAllScratchBuffers(Harmony harmony) {
     // Bind every static scratch field up front, then publish a single
@@ -369,6 +376,18 @@ internal static partial class ParallelHazardGuards {
       ref _vanillaInvTmpItemsToKeep,
       nameof(GetInvTmpItemsToKeep), builder);
 
+    Type prioritySorter = typeof(ThinkNode_PrioritySorter);
+    TryBindScratch<List<ThinkNode>>(
+      prioritySorter, "workingNodes",
+      ref _vanillaPrioritySorterWorking,
+      nameof(GetPrioritySorterWorking), builder);
+
+    Type thinkRandom = typeof(ThinkNode_Random);
+    TryBindScratch<List<ThinkNode>>(
+      thinkRandom, "tempList",
+      ref _vanillaThinkNodeRandomTemp,
+      nameof(GetThinkNodeRandomTemp), builder);
+
     Volatile.Write(ref _scratchFieldMap, builder.ToFrozenDictionary());
 
     Type patch = typeof(ParallelHazardGuards);
@@ -466,6 +485,33 @@ internal static partial class ParallelHazardGuards {
 
     // Instance scratch fields shared across pawns on a map or ideo
     count += PatchInstanceScratchBuffers(harmony);
+
+    // Re-entrant ThinkNode scratch lists (sub-nodes may recurse into
+    // another ThinkNode_PrioritySorter or ThinkNode_Random on the same
+    // worker thread, so push/pop a pooled list per call frame).
+    Type[] thinkArgs = { typeof(Pawn), typeof(JobIssueParams) };
+    count += HarmonyPatchHelper.PatchOptional(
+      harmony,
+      prioritySorter,
+      nameof(ThinkNode_PrioritySorter.TryIssueJobPackage),
+      thinkArgs,
+      patch,
+      prefix: nameof(PushPrioritySorterList),
+      transpiler: nameof(TranspileStaticScratchFields),
+      finalizer: nameof(PopPrioritySorterList),
+      prefixPriority: Priority.First,
+      finalizerPriority: Priority.Last);
+    count += HarmonyPatchHelper.PatchOptional(
+      harmony,
+      thinkRandom,
+      nameof(ThinkNode_Random.TryIssueJobPackage),
+      thinkArgs,
+      patch,
+      prefix: nameof(PushThinkNodeRandomList),
+      transpiler: nameof(TranspileStaticScratchFields),
+      finalizer: nameof(PopThinkNodeRandomList),
+      prefixPriority: Priority.First,
+      finalizerPriority: Priority.Last);
 
     return count;
   }
@@ -980,6 +1026,60 @@ internal static partial class ParallelHazardGuards {
     ParallelTickContext.IsWorkerThread
       ? (_workerInvTmpItemsToKeep ??= new List<ThingDefCount>())
       : _vanillaInvTmpItemsToKeep!;
+
+  private static List<ThinkNode> GetPrioritySorterWorking() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerPrioritySorterWorking ??= new List<ThinkNode>())
+      : _vanillaPrioritySorterWorking!;
+
+  private static List<ThinkNode> GetThinkNodeRandomTemp() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerThinkNodeRandomTemp ??= new List<ThinkNode>())
+      : _vanillaThinkNodeRandomTemp!;
+
+  private readonly record struct ScratchListFrame(
+    bool Active,
+    List<ThinkNode>? Previous);
+
+  private static void PushPrioritySorterList(out ScratchListFrame __state) {
+    if (!ParallelTickContext.IsWorkerThread) {
+      __state = default;
+      return;
+    }
+    __state = new ScratchListFrame(true, _workerPrioritySorterWorking);
+    _workerPrioritySorterWorking = ThreadStaticLists<ThinkNode>.Rent();
+  }
+
+  private static void PopPrioritySorterList(ScratchListFrame __state) {
+    if (!__state.Active) {
+      return;
+    }
+    List<ThinkNode>? current = _workerPrioritySorterWorking;
+    _workerPrioritySorterWorking = __state.Previous;
+    if (current != null) {
+      ThreadStaticLists<ThinkNode>.Return(current);
+    }
+  }
+
+  private static void PushThinkNodeRandomList(out ScratchListFrame __state) {
+    if (!ParallelTickContext.IsWorkerThread) {
+      __state = default;
+      return;
+    }
+    __state = new ScratchListFrame(true, _workerThinkNodeRandomTemp);
+    _workerThinkNodeRandomTemp = ThreadStaticLists<ThinkNode>.Rent();
+  }
+
+  private static void PopThinkNodeRandomList(ScratchListFrame __state) {
+    if (!__state.Active) {
+      return;
+    }
+    List<ThinkNode>? current = _workerThinkNodeRandomTemp;
+    _workerThinkNodeRandomTemp = __state.Previous;
+    if (current != null) {
+      ThreadStaticLists<ThinkNode>.Return(current);
+    }
+  }
 
   // ---- SimplePool<T> thread safety (non-thread-safe Queue<T>) ----
 
