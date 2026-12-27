@@ -65,7 +65,7 @@ internal static partial class ParallelHazardGuards {
     _preceptTmpThoughtsRef;
 
   private static FieldInfo? _resTmpReserversField;
-  private static AccessTools.FieldRef<ReservationManager, HashSet<Pawn>>?
+  private static AccessTools.FieldRef<ReservationManager, List<Pawn>>?
     _resTmpReserversRef;
   private static bool _reservationTmpReserversIsolated;
 
@@ -145,7 +145,7 @@ internal static partial class ParallelHazardGuards {
   [ThreadStatic]
   private static List<Thing>? _workerLtTmpMatchingFilter;
   [ThreadStatic]
-  private static HashSet<Pawn>? _workerResTmpReservers;
+  private static List<Pawn>? _workerResTmpReservers;
 
   private static int PatchAllScratchBuffers(Harmony harmony) {
     // Bind every static scratch field up front, then publish a single
@@ -415,9 +415,7 @@ internal static partial class ParallelHazardGuards {
     ClearList(_workerAnomalyTmpCodexEntries);
     ClearList(_workerWorkSettingsWtsByPrio);
     ClearList(_workerLtTmpMatchingFilter);
-    if (_workerResTmpReservers != null && _workerResTmpReservers.Count > 0) {
-      _workerResTmpReservers.Clear();
-    }
+    ClearList(_workerResTmpReservers);
   }
 
   private static void ClearList<T>(List<T>? list) {
@@ -590,7 +588,7 @@ internal static partial class ParallelHazardGuards {
     }
     _resTmpReserversField = field;
     _resTmpReserversRef =
-      AccessTools.FieldRefAccess<ReservationManager, HashSet<Pawn>>(
+      AccessTools.FieldRefAccess<ReservationManager, List<Pawn>>(
         "tmpReservers");
 
     int count = HarmonyPatchHelper.PatchAllOverloads(
@@ -621,10 +619,10 @@ internal static partial class ParallelHazardGuards {
     }
   }
 
-  private static HashSet<Pawn> GetReservationTmpReservers(
+  private static List<Pawn> GetReservationTmpReservers(
     ReservationManager instance) =>
     ParallelTickContext.IsWorkerThread
-      ? (_workerResTmpReservers ??= new HashSet<Pawn>())
+      ? (_workerResTmpReservers ??= new List<Pawn>())
       : _resTmpReserversRef!(instance);
 
   // ---- TLS scratch getters ----

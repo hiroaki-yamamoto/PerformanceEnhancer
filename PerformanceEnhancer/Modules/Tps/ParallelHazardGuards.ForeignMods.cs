@@ -337,6 +337,13 @@ internal static partial class ParallelHazardGuards {
     // priority so static scope fields (scopedPawn, suppressed,
     // sharedPickupPawn, suppressSharedSource, search) never overlap across
     // concurrent worker threads.
+    // Skip PickUpAndHaul.WorkGiver_HaulToInventory.Stackable:
+    // PUAHSharedStorage attaches a closed-generic nested Adapter<,>.Postfix
+    // over PickUpAndHaul types, and re-patching it with a prefix/finalizer
+    // in Harmony 3.0.0-rc.11 breaks wrapper generation (TypeLoadException /
+    // InvalidProgramException). Stackable is only reached from JobOnThing
+    // (already locked by PatchPickUpAndHaulSafety), and Adapter<,>.Postfix
+    // uses only init-only refs and a ConditionalWeakTable.
     var prefix = new HarmonyMethod(
       typeof(ParallelHazardGuards), nameof(EnterSimulationLock)) {
       priority = Priority.First
@@ -347,7 +354,11 @@ internal static partial class ParallelHazardGuards {
     };
 
     foreach (MethodBase method in Harmony.GetAllPatchedMethods()) {
-      if (method.DeclaringType == typeof(ReservationManager)) {
+      Type? declaringType = method.DeclaringType;
+      if (declaringType == typeof(ReservationManager) ||
+          (method.Name == "Stackable" &&
+           declaringType?.FullName ==
+             "PickUpAndHaul.WorkGiver_HaulToInventory")) {
         continue;
       }
       Patches? info = Harmony.GetPatchInfo(method);
