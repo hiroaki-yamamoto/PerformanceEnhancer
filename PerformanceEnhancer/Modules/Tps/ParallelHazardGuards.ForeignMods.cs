@@ -19,6 +19,8 @@ internal static partial class ParallelHazardGuards {
 
   private static FieldInfo? _mgBeautyCurPawnField;
   private static AccessTools.FieldRef<Pawn?>? _mgBeautyCurPawnRef;
+  private static Action<Pawn, ITrader>? _findAndTradeDoTrade;
+  private static Action<Pawn>? _findAndTradeDoTradeShips;
 
   [ThreadStatic]
   private static Pawn? _workerBeautyCurPawn;
@@ -39,6 +41,7 @@ internal static partial class ParallelHazardGuards {
     count += PatchWorkRolesSafety(harmony);
     count += PatchPuahSharedStorageSafety(harmony);
     count += PatchMoreMechanoidsWorkModesSafety(harmony);
+    count += PatchFindAndTradeSafety(harmony);
     return count;
   }
 
@@ -522,5 +525,98 @@ internal static partial class ParallelHazardGuards {
     }
 
     return count;
+  }
+
+  // ---- Find / Trade (Memegoddess.FindAndTrade): main-thread trade runs ----
+
+  private static int PatchFindAndTradeSafety(Harmony harmony) {
+    Type? processor = AccessTools.TypeByName("MGAutoSell.TradeDealProcessor");
+    if (processor == null) {
+      return 0;
+    }
+
+    int count = 0;
+    MethodInfo? doTrade = AccessTools.Method(
+      processor, "DoTrade", new[] { typeof(Pawn), typeof(ITrader) });
+    if (doTrade != null &&
+        doTrade.IsStatic &&
+        doTrade.ReturnType == typeof(void)) {
+      _findAndTradeDoTrade =
+        doTrade.CreateDelegate<Action<Pawn, ITrader>>();
+      harmony.Patch(
+        doTrade,
+        prefix: new HarmonyMethod(
+          typeof(ParallelHazardGuards),
+          nameof(PrefixFindAndTradeDoTrade)) {
+          priority = Priority.First
+        });
+      count++;
+    }
+
+    MethodInfo? doTradeShips = AccessTools.Method(
+      processor, "DoTradeShips", new[] { typeof(Pawn) });
+    if (doTradeShips != null &&
+        doTradeShips.IsStatic &&
+        doTradeShips.ReturnType == typeof(void)) {
+      _findAndTradeDoTradeShips =
+        doTradeShips.CreateDelegate<Action<Pawn>>();
+      harmony.Patch(
+        doTradeShips,
+        prefix: new HarmonyMethod(
+          typeof(ParallelHazardGuards),
+          nameof(PrefixFindAndTradeDoTradeShips)) {
+          priority = Priority.First
+        });
+      count++;
+    }
+
+    return count;
+  }
+
+  private static bool PrefixFindAndTradeDoTrade(
+    Pawn socialPawn,
+    ITrader trader) {
+    if (!ParallelTickContext.IsWorkerThread) {
+      return true;
+    }
+    if (socialPawn == null || trader == null) {
+      return false;
+    }
+    // Defer automated trading to the main thread after the parallel barrier
+    // because TradeSession and third-party patches (e.g. GTGTraderCore) use
+    // non-thread-safe global static session state and ThingDef overrides.
+    ParallelPawnTickModule.CommitQueue.Enqueue(() => {
+      if (socialPawn.Destroyed ||
+          socialPawn.Dead ||
+          !socialPawn.Spawned ||
+          socialPawn.Map == null) {
+        return;
+      }
+      if (trader is Thing { Destroyed: true } || !trader.CanTradeNow) {
+        return;
+      }
+      _findAndTradeDoTrade!(socialPawn, trader);
+    });
+    return false;
+  }
+
+  private static bool PrefixFindAndTradeDoTradeShips(Pawn socialPawn) {
+    if (!ParallelTickContext.IsWorkerThread) {
+      return true;
+    }
+    if (socialPawn == null) {
+      return false;
+    }
+    ParallelPawnTickModule.CommitQueue.Enqueue(() => {
+      if (socialPawn.Destroyed ||
+          socialPawn.Dead ||
+          !socialPawn.Spawned ||
+          socialPawn.Map == null ||
+          socialPawn.Map.passingShipManager == null) {
+        return;
+      }
+      _findAndTradeDoTradeShips!(socialPawn);
+    });
+    return false;
   }
 }

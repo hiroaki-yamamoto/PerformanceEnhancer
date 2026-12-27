@@ -104,7 +104,9 @@ public sealed class ParallelPawnTickModule : PatchModuleBase {
     "Corpse",
     "Pawn_ApparelTracker",
     "Pawn_InventoryTracker",
-    "Toils_Recipe"
+    "Toils_Recipe",
+    "TradeSession",
+    "FindAndTrade"
   };
 
   /// <summary>

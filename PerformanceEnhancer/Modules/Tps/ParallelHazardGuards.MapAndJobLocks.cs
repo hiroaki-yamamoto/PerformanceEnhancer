@@ -598,6 +598,20 @@ internal static partial class ParallelHazardGuards {
     // ResourceCounter (Level 2f RW lock).
     count += PatchResourceCounterConcurrentSafety(harmony);
 
+    // TradeSession stores active session state in static fields (trader,
+    // playerNegotiator, deal, giftMode) and third-party patches such as
+    // GTGTraderCore mutate non-thread-safe session caches and ThingDef flags.
+    count += PatchWrappedSimulationLock(
+      harmony,
+      typeof(TradeSession),
+      nameof(TradeSession.SetupWith),
+      new[] { typeof(ITrader), typeof(Pawn), typeof(bool) });
+    count += PatchWrappedSimulationLock(
+      harmony,
+      typeof(TradeSession),
+      nameof(TradeSession.Close),
+      Type.EmptyTypes);
+
     return count;
   }
 
