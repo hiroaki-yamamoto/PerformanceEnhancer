@@ -28,6 +28,9 @@ internal static partial class ParallelHazardGuards {
   //      - Per-instance PatherLocks (fast-path PatherTick without Level 1;
   //        mutators acquire Level 1 -> Level 2; fast path only calls into
   //        Level 3 ThingGridLock reads).
+  //      - Per-PathFinder DataLock (RW; concurrent A* PathFinderJob.Execute
+  //        holds Level 2 read only without Level 1; mapData gather and grid
+  //        rebuilds acquire Level 1 -> Level 2 write).
   //      - ReservationLock (RW), CapacityCacheLock (RW), RoomStatsLock (RW),
   //        MapPawnsSpawnedLock (RW), ListerMergeablesLock (RW),
   //        ResourceCounterLock (RW): writers acquire Level 1 -> Level 2 write;
@@ -41,7 +44,8 @@ internal static partial class ParallelHazardGuards {
   //      Level 1 before Level 3 write):
   //      - ThingGridLock (RW), ListerThingsLock (RW),
   //        PhysicalReservationLock (RW), AttackReservationLock (RW),
-  //        JobPoolLock, TickListLock, MapDrawerLock, BattleLogLock,
+  //        JobPoolLock, PawnPathPoolLock, PathFinder QueueLock/PoolLock/
+  //        DeltaLock, TickListLock, MapDrawerLock, BattleLogLock,
   //        LoopGuardReportedLock.
   private static readonly Lock SimulationLock = new();
 
@@ -114,6 +118,7 @@ internal static partial class ParallelHazardGuards {
     PendingAbilitySymbols.Clear();
     PendingInteractionSymbols.Clear();
     ClearConcurrentSnapshotCaches();
+    ClearPathFindingCaches();
   }
 
   /// <summary>
