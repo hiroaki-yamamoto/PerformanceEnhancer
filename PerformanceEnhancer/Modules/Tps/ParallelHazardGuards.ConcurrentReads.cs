@@ -267,6 +267,13 @@ internal static partial class ParallelHazardGuards {
     Type pf = typeof(Pawn_PathFollower);
     int count = 0;
 
+    // Bind pawn ref unconditionally (even when foreign patches disable the
+    // fast path) so PrefixPatherTick can skip pawns killed or despawned
+    // between Pawn.Tick's Spawned check and acquiring SimulationLock.
+    _patherPawnRef = AccessTools.Field(pf, "pawn") != null
+      ? AccessTools.FieldRefAccess<Pawn_PathFollower, Pawn>("pawn")
+      : null;
+
     _patherFastPathEnabled = TryBindPathFollowerFastPath(pf);
 
     count += PatchWrappedGuardByName(
@@ -295,7 +302,7 @@ internal static partial class ParallelHazardGuards {
         HarmonyPatchHelper.HasForeignPatches(tickMethod)) {
       return false;
     }
-    if (AccessTools.Field(pf, "pawn") == null ||
+    if (_patherPawnRef == null ||
         AccessTools.Field(pf, "moving") == null ||
         AccessTools.Field(pf, "lastMovedTick") == null ||
         AccessTools.Field(pf, "cachedWillCollideNextCell") == null ||
@@ -319,8 +326,6 @@ internal static partial class ParallelHazardGuards {
       return false;
     }
 
-    _patherPawnRef = AccessTools.FieldRefAccess<Pawn_PathFollower, Pawn>(
-      "pawn");
     _patherMovingRef = AccessTools.FieldRefAccess<Pawn_PathFollower, bool>(
       "moving");
     _patherLastMovedTickRef =
@@ -407,7 +412,20 @@ internal static partial class ParallelHazardGuards {
       throw;
     }
     __state = patherLock;
-    return true;
+    return IsPatherPawnValid(__instance);
+  }
+
+  private static bool IsPatherPawnValid(Pawn_PathFollower pather) {
+    if (_patherPawnRef == null) {
+      return true;
+    }
+    Pawn? pawn = _patherPawnRef(pather);
+    return pawn != null &&
+      !pawn.Destroyed &&
+      !pawn.Dead &&
+      pawn.Spawned &&
+      pawn.Map != null &&
+      pawn.stances != null;
   }
 
   private static void ExitPatherTick(Lock? __state) {
@@ -423,7 +441,12 @@ internal static partial class ParallelHazardGuards {
 
   private static bool TryRunPatherTickFastPath(Pawn_PathFollower pather) {
     Pawn? pawn = _patherPawnRef!(pather);
-    if (pawn == null) {
+    if (pawn == null ||
+        pawn.Destroyed ||
+        pawn.Dead ||
+        !pawn.Spawned ||
+        pawn.Map == null ||
+        pawn.stances == null) {
       return false;
     }
     if (pawn.RaceProps.doesntMove || pather.debugDisabled) {

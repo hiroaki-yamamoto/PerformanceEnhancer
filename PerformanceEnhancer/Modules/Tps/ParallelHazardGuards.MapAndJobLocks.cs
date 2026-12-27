@@ -528,6 +528,20 @@ internal static partial class ParallelHazardGuards {
     count += PatchWrappedSimulationLock(
       harmony, typeof(Corpse), nameof(Corpse.Destroy),
       new[] { typeof(DestroyMode) });
+    // Pawn overrides DeSpawn/Destroy/Kill and invokes
+    // PawnComponentsUtility.RemoveComponentsOnDespawned/OnKilled outside
+    // Thing's base methods; serialize them so PatherTick and other Level 1
+    // callers never observe mid-teardown null components (e.g. pawn.stances).
+    Type pawnType = typeof(Pawn);
+    count += PatchWrappedSimulationLock(
+      harmony, pawnType, nameof(Pawn.DeSpawn),
+      new[] { typeof(DestroyMode) });
+    count += PatchWrappedSimulationLock(
+      harmony, pawnType, nameof(Pawn.Destroy),
+      new[] { typeof(DestroyMode) });
+    count += PatchWrappedSimulationLock(
+      harmony, pawnType, nameof(Pawn.Kill),
+      new[] { typeof(DamageInfo?), typeof(Hediff) });
     count += PatchWrappedSimulationLock(
       harmony, thingType, nameof(Thing.SplitOff),
       new[] { typeof(int) });
