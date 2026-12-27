@@ -4,6 +4,7 @@ using PerformanceEnhancer.Core.Parallel;
 using RimWorld;
 using UnityEngine;
 using Verse;
+using Verse.AI;
 
 namespace PerformanceEnhancer.Modules.Tps;
 
@@ -432,6 +433,21 @@ internal static partial class ParallelHazardGuards {
 
   private static void ExitJobPoolLock(bool __state) =>
     ExitLock(JobPoolLock, __state);
+
+  private static bool PrefixJobMakerReturnToPool(Job? job, out bool __state) {
+    if (!ParallelTickContext.IsWorkerThread) {
+      __state = false;
+      return true;
+    }
+    __state = false;
+    if (job != null) {
+      // Defer Job.Clear() and pool return until after the parallel barrier
+      // so no concurrent JobDriver.DriverTick can observe a cleared Job_-1.
+      ParallelPawnTickModule.CommitQueue.Enqueue(
+        () => JobMaker.ReturnToPool(job));
+    }
+    return false;
+  }
 
   private static void EnterTickListLock(out bool __state) =>
     EnterLock(TickListLock, out __state);

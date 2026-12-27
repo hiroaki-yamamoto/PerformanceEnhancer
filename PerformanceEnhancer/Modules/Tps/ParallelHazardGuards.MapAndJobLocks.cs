@@ -440,7 +440,7 @@ internal static partial class ParallelHazardGuards {
     count += PatchGuardByName(
       harmony, typeof(JobMaker), nameof(JobMaker.ReturnToPool),
       new[] { typeof(Job) },
-      nameof(EnterJobPoolLock), nameof(ExitJobPoolLock));
+      nameof(PrefixJobMakerReturnToPool), nameof(ExitJobPoolLock));
     count += PatchGuardByName(
       harmony, typeof(ToilMaker), nameof(ToilMaker.MakeToil),
       new[] { typeof(string) },

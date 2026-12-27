@@ -190,6 +190,38 @@ internal static partial class ParallelHazardGuards {
       nameof(WorkGiver_PaintFloor.HasJobOnCell),
       nameof(WorkGiver_PaintFloor.JobOnCell));
 
+    // RCellFinder, FleeUtility, CellFinder, and SpectatorCellFinder share
+    // mutable static scratch collections (regions, tmpThings, workingCells,
+    // etc.). Guard all methods that touch them so concurrent wander/flee/
+    // cell searches never corrupt lists or pass null Things into GetRoom.
+    count += PatchMethodsWrappedSimulationLock(
+      harmony,
+      typeof(RCellFinder),
+      nameof(RCellFinder.FindBestAngleAvoidingSpots),
+      nameof(RCellFinder.RandomWanderDestFor),
+      nameof(RCellFinder.TryFindAllowedUnroofedSpotOutsideColony),
+      nameof(RCellFinder.TryFindEdgeCellFromPositionAvoidingColony),
+      nameof(RCellFinder.TryFindEdgeCellWithPathToPositionAvoidingColony),
+      nameof(RCellFinder.TryFindGatheringSpot),
+      nameof(RCellFinder.TryFindRandomSpotNearAvoidingHostilePawns));
+    count += PatchAllWrappedSimulationLock(
+      harmony, typeof(FleeUtility), nameof(FleeUtility.FleeJob));
+    count += PatchMethodsWrappedSimulationLock(
+      harmony,
+      typeof(CellFinder),
+      nameof(CellFinder.FindNoWipeSpawnLocNear),
+      nameof(CellFinder.RandomRegionNear),
+      nameof(CellFinder.TryFindRandomAdjacentCell),
+      nameof(CellFinder.TryFindRandomCell),
+      nameof(CellFinder.TryFindRandomCellInRegion),
+      nameof(CellFinder.TryFindRandomCellInsideWith),
+      nameof(CellFinder.TryFindRandomCellNear),
+      nameof(CellFinder.TryFindRandomEdgeCellWith),
+      nameof(CellFinder.TryFindRandomReachableCellNearPosition),
+      nameof(CellFinder.TryFindRandomReachableNearbyCell));
+    count += PatchAllWrappedSimulationLock(
+      harmony, typeof(SpectatorCellFinder), "FindSingleBestSide");
+
     // WorkGiver_DoBill.JobOnThing invokes StartOrResumeBillJob which mutates
     // static missingIngredients / tmpMissingUniqueIngredients outside
     // TryFindBestIngredientsHelper. Wrapping JobOnThing also keeps each
