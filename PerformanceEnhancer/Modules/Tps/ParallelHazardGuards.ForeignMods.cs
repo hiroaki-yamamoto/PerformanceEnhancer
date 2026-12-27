@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Reflection.Emit;
 using HarmonyLib;
 using PerformanceEnhancer.Core.Parallel;
 using RimWorld;
@@ -16,12 +17,19 @@ internal static partial class ParallelHazardGuards {
   private const int AutoTurretsLoopGuardLimit = 40;
   private static HashSet<MethodBase>? _autoTurretsReported;
 
+  private static FieldInfo? _mgBeautyCurPawnField;
+  private static AccessTools.FieldRef<Pawn?>? _mgBeautyCurPawnRef;
+
+  [ThreadStatic]
+  private static Pawn? _workerBeautyCurPawn;
+
   [ThreadStatic]
   private static Dictionary<MethodBase, int>? _workerLoopGuardDepth;
 
   private static int PatchForeignModSafety(Harmony harmony) {
     int count = 0;
     count += PatchMissileGirlTempCacheSafety(harmony);
+    count += PatchMissileGirlBeautyCurPawnSafety(harmony);
     count += PatchForeignCombatTargetingSafety(harmony);
     count += PatchMvcfManagedVerbSafety(harmony);
     count += PatchAutoTurretsLoopGuardSafety(harmony);
@@ -35,6 +43,7 @@ internal static partial class ParallelHazardGuards {
   }
 
   private static void ClearWorkerForeignBuffers() {
+    _workerBeautyCurPawn = null;
     Dictionary<MethodBase, int>? depths = _workerLoopGuardDepth;
     if (depths != null && depths.Count > 0) {
       depths.Clear();
@@ -54,6 +63,98 @@ internal static partial class ParallelHazardGuards {
       typeof(GenTemperature),
       nameof(GenTemperature.ComfortableTemperatureRange),
       new[] { typeof(Pawn) });
+  }
+
+  // ---- Missile Girl (vr.missilegirl): shared BeautyUtility_Patch.curPawn ----
+
+  private static int PatchMissileGirlBeautyCurPawnSafety(Harmony harmony) {
+    Type? beautyPatch = AccessTools.TypeByName(
+      "MissileGirl.Patches.BeautyUtility_Patch");
+    if (beautyPatch == null) {
+      return 0;
+    }
+
+    FieldInfo? curPawnField = AccessTools.Field(beautyPatch, "curPawn");
+    if (curPawnField == null ||
+        !curPawnField.IsStatic ||
+        curPawnField.FieldType != typeof(Pawn)) {
+      return 0;
+    }
+
+    const BindingFlags nestedFlags =
+      BindingFlags.Public | BindingFlags.NonPublic;
+    Type? fillPatch = beautyPatch.GetNestedType(
+      "BeautyUtility_FillBeautyRelevantCells_Patch", nestedFlags);
+    Type? needsPatch = beautyPatch.GetNestedType(
+      "Pawn_NeedsTracker_Patch", nestedFlags);
+    if (fillPatch == null || needsPatch == null) {
+      return 0;
+    }
+
+    MethodInfo? getSample = AccessTools.Method(
+      fillPatch, "GetSampleNumCells", Type.EmptyTypes);
+    MethodInfo? prefix = AccessTools.Method(
+      needsPatch, "Prefix", new[] { typeof(Pawn_NeedsTracker) });
+    MethodInfo? finalizer = AccessTools.Method(
+      needsPatch, "Finalizer", new[] { typeof(Exception) });
+    if (getSample == null || prefix == null || finalizer == null) {
+      return 0;
+    }
+
+    _mgBeautyCurPawnField = curPawnField;
+    _mgBeautyCurPawnRef =
+      AccessTools.StaticFieldRefAccess<Pawn?>(curPawnField);
+
+    // Isolate MissileGirl's static curPawn per worker thread so concurrent
+    // NeedsTrackerTickInterval Finalizers cannot null it between
+    // GetSampleNumCells's null check and curPawn.InBed().
+    var transpiler = new HarmonyMethod(
+      typeof(ParallelHazardGuards),
+      nameof(TranspileMissileGirlBeautyCurPawn));
+    harmony.Patch(getSample, transpiler: transpiler);
+    harmony.Patch(prefix, transpiler: transpiler);
+    harmony.Patch(finalizer, transpiler: transpiler);
+    return 3;
+  }
+
+  private static IEnumerable<CodeInstruction>
+    TranspileMissileGirlBeautyCurPawn(
+      IEnumerable<CodeInstruction> instructions) {
+    FieldInfo field = _mgBeautyCurPawnField!;
+    MethodInfo getter = HarmonyPatchHelper.RequireMethod(
+      typeof(ParallelHazardGuards), nameof(GetMissileGirlBeautyCurPawn));
+    MethodInfo setter = HarmonyPatchHelper.RequireMethod(
+      typeof(ParallelHazardGuards), nameof(SetMissileGirlBeautyCurPawn));
+    foreach (CodeInstruction instr in instructions) {
+      if (instr.opcode == OpCodes.Ldsfld && Equals(instr.operand, field)) {
+        yield return new CodeInstruction(OpCodes.Call, getter) {
+          labels = instr.labels,
+          blocks = instr.blocks
+        };
+        continue;
+      }
+      if (instr.opcode == OpCodes.Stsfld && Equals(instr.operand, field)) {
+        yield return new CodeInstruction(OpCodes.Call, setter) {
+          labels = instr.labels,
+          blocks = instr.blocks
+        };
+        continue;
+      }
+      yield return instr;
+    }
+  }
+
+  private static Pawn? GetMissileGirlBeautyCurPawn() =>
+    ParallelTickContext.IsWorkerThread
+      ? _workerBeautyCurPawn
+      : _mgBeautyCurPawnRef!();
+
+  private static void SetMissileGirlBeautyCurPawn(Pawn? pawn) {
+    if (ParallelTickContext.IsWorkerThread) {
+      _workerBeautyCurPawn = pawn;
+      return;
+    }
+    _mgBeautyCurPawnRef!() = pawn;
   }
 
   // ---- VEF / MVCF auto-attack & target-finder state ----

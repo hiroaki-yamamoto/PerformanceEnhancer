@@ -97,6 +97,7 @@ public sealed class ParallelPawnTickModule : PatchModuleBase {
     "WorkRoles",
     "PUAHSharedStorage",
     "MoreMechanoidsWorkModes",
+    "MissileGirl",
     "BeautyUtility",
     "PawnDiedOrDownedThoughtsUtility",
     "Hediff_Shambler",
