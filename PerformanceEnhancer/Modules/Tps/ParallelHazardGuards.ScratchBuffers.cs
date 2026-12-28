@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Collections.Frozen;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Text;
 using HarmonyLib;
 using PerformanceEnhancer.Core.Parallel;
 using PerformanceEnhancer.Core.Pools;
@@ -76,6 +77,26 @@ internal static partial class ParallelHazardGuards {
   private static List<ThinkNode>? _vanillaThinkNodeRandomTemp;
   private static List<KeyValuePair<DamageDef, int>>?
     _vanillaStunTmpAdaptationTicksLeft;
+  private static List<string>? _vanillaGrseArgsLabels;
+  private static List<object>? _vanillaGrseArgsObjects;
+  private static StringBuilder? _vanillaGrsTmpResultBuffer;
+  private static StringBuilder? _vanillaGrsTmpSymbolBuffer;
+  private static StringBuilder? _vanillaGrsTmpSymbolObjectLabel;
+  private static StringBuilder? _vanillaGrsTmpSymbolSubSymbol;
+  private static StringBuilder? _vanillaGrsTmpSymbolFunction;
+  private static StringBuilder? _vanillaGrsTmpSymbolArgs;
+  private static StringBuilder? _vanillaGrsTmpSymbolFunctionArgs;
+  private static List<string>? _vanillaGrsTmpArgsLabels;
+  private static List<object>? _vanillaGrsTmpArgsObjects;
+  private static StringBuilder? _vanillaGrsTmpArg;
+  private static List<string>? _vanillaGrsNumCaseArgs;
+  private static List<string>? _vanillaGrsReplaceArgs;
+  private static List<string>? _vanillaGrsFunctionArgs;
+  private static List<string>? _vanillaGenConstructTmpIdeoNames;
+  private static FieldInfo? _grsFormatterWorkingField;
+  private static AccessTools.FieldRef<bool>? _grsFormatterWorkingRef;
+  private static FieldInfo? _grsSymbolParserWorkingField;
+  private static AccessTools.FieldRef<bool>? _grsSymbolParserWorkingRef;
   private static FieldInfo? _growerWantedPlantDefField;
   private static AccessTools.FieldRef<ThingDef?>? _growerWantedPlantDefRef;
 
@@ -189,12 +210,48 @@ internal static partial class ParallelHazardGuards {
   private static List<KeyValuePair<DamageDef, int>>?
     _workerStunTmpAdaptationTicksLeft;
   [ThreadStatic]
+  private static List<string>? _workerGrseArgsLabels;
+  [ThreadStatic]
+  private static List<object>? _workerGrseArgsObjects;
+  [ThreadStatic]
+  private static StringBuilder? _workerGrsTmpResultBuffer;
+  [ThreadStatic]
+  private static StringBuilder? _workerGrsTmpSymbolBuffer;
+  [ThreadStatic]
+  private static StringBuilder? _workerGrsTmpSymbolObjectLabel;
+  [ThreadStatic]
+  private static StringBuilder? _workerGrsTmpSymbolSubSymbol;
+  [ThreadStatic]
+  private static StringBuilder? _workerGrsTmpSymbolFunction;
+  [ThreadStatic]
+  private static StringBuilder? _workerGrsTmpSymbolArgs;
+  [ThreadStatic]
+  private static StringBuilder? _workerGrsTmpSymbolFunctionArgs;
+  [ThreadStatic]
+  private static List<string>? _workerGrsTmpArgsLabels;
+  [ThreadStatic]
+  private static List<object>? _workerGrsTmpArgsObjects;
+  [ThreadStatic]
+  private static StringBuilder? _workerGrsTmpArg;
+  [ThreadStatic]
+  private static List<string>? _workerGrsNumCaseArgs;
+  [ThreadStatic]
+  private static List<string>? _workerGrsReplaceArgs;
+  [ThreadStatic]
+  private static List<string>? _workerGrsFunctionArgs;
+  [ThreadStatic]
+  private static List<string>? _workerGenConstructTmpIdeoNames;
+  [ThreadStatic]
+  private static bool _workerGrsFormatterWorking;
+  [ThreadStatic]
+  private static bool _workerGrsSymbolParserWorking;
+  [ThreadStatic]
   private static ThingDef? _workerWantedPlantDef;
 
   private static int PatchAllScratchBuffers(Harmony harmony) {
     // Bind every static scratch field up front, then publish a single
     // immutable FrozenDictionary before applying any transpiler.
-    var builder = new Dictionary<FieldInfo, MethodInfo>(48);
+    var builder = new Dictionary<FieldInfo, MethodInfo>(64);
 
     Type healthTracker = typeof(Pawn_HealthTracker);
     BindRequiredScratch<List<Hediff>>(
@@ -403,6 +460,63 @@ internal static partial class ParallelHazardGuards {
       ref _vanillaStunTmpAdaptationTicksLeft,
       nameof(GetStunTmpAdaptationTicksLeft), builder);
 
+    Type grse = typeof(GrammarResolverSimpleStringExtensions);
+    TryBindScratch<List<string>>(
+      grse, "argsLabels", ref _vanillaGrseArgsLabels,
+      nameof(GetGrseArgsLabels), builder);
+    TryBindScratch<List<object>>(
+      grse, "argsObjects", ref _vanillaGrseArgsObjects,
+      nameof(GetGrseArgsObjects), builder);
+
+    Type grs = typeof(GrammarResolverSimple);
+    TryBindScratch<StringBuilder>(
+      grs, "tmpResultBuffer", ref _vanillaGrsTmpResultBuffer,
+      nameof(GetGrsTmpResultBuffer), builder);
+    TryBindScratch<StringBuilder>(
+      grs, "tmpSymbolBuffer", ref _vanillaGrsTmpSymbolBuffer,
+      nameof(GetGrsTmpSymbolBuffer), builder);
+    TryBindScratch<StringBuilder>(
+      grs, "tmpSymbolBuffer_objectLabel",
+      ref _vanillaGrsTmpSymbolObjectLabel,
+      nameof(GetGrsTmpSymbolObjectLabel), builder);
+    TryBindScratch<StringBuilder>(
+      grs, "tmpSymbolBuffer_subSymbol", ref _vanillaGrsTmpSymbolSubSymbol,
+      nameof(GetGrsTmpSymbolSubSymbol), builder);
+    TryBindScratch<StringBuilder>(
+      grs, "tmpSymbolBuffer_function", ref _vanillaGrsTmpSymbolFunction,
+      nameof(GetGrsTmpSymbolFunction), builder);
+    TryBindScratch<StringBuilder>(
+      grs, "tmpSymbolBuffer_args", ref _vanillaGrsTmpSymbolArgs,
+      nameof(GetGrsTmpSymbolArgs), builder);
+    TryBindScratch<StringBuilder>(
+      grs, "tmpSymbolBuffer_functionArgs",
+      ref _vanillaGrsTmpSymbolFunctionArgs,
+      nameof(GetGrsTmpSymbolFunctionArgs), builder);
+    TryBindScratch<List<string>>(
+      grs, "tmpArgsLabels", ref _vanillaGrsTmpArgsLabels,
+      nameof(GetGrsTmpArgsLabels), builder);
+    TryBindScratch<List<object>>(
+      grs, "tmpArgsObjects", ref _vanillaGrsTmpArgsObjects,
+      nameof(GetGrsTmpArgsObjects), builder);
+    TryBindScratch<StringBuilder>(
+      grs, "tmpArg", ref _vanillaGrsTmpArg,
+      nameof(GetGrsTmpArg), builder);
+    TryBindScratch<List<string>>(
+      grs, "numCaseArgs", ref _vanillaGrsNumCaseArgs,
+      nameof(GetGrsNumCaseArgs), builder);
+    TryBindScratch<List<string>>(
+      grs, "replaceArgs", ref _vanillaGrsReplaceArgs,
+      nameof(GetGrsReplaceArgs), builder);
+    TryBindScratch<List<string>>(
+      grs, "functionArgs", ref _vanillaGrsFunctionArgs,
+      nameof(GetGrsFunctionArgs), builder);
+
+    Type genConstruct = typeof(GenConstruct);
+    TryBindScratch<List<string>>(
+      genConstruct, "tmpIdeoMemberNames",
+      ref _vanillaGenConstructTmpIdeoNames,
+      nameof(GetGenConstructTmpIdeoNames), builder);
+
     Volatile.Write(ref _scratchFieldMap, builder.ToFrozenDictionary());
 
     Type patch = typeof(ParallelHazardGuards);
@@ -499,6 +613,24 @@ internal static partial class ParallelHazardGuards {
     count += PatchAllScratchOverloads(
       harmony, invTracker, nameof(Pawn_InventoryTracker.RemoveCount));
 
+    // GrammarResolverSimpleStringExtensions, GrammarResolverSimple, and
+    // GenConstruct.CanConstruct share mutable static StringBuilders/Lists
+    // during concurrent job/work scanning; isolate them lock-free per worker
+    // thread while preserving same-thread re-entrancy and mod patches.
+    count += PatchAllScratchOverloads(
+      harmony, grse, nameof(GrammarResolverSimpleStringExtensions.Formatted));
+    count += PatchScratchMethods(
+      harmony,
+      (grs, nameof(GrammarResolverSimple.Formatted), null),
+      (grs, "TryResolveInner", null),
+      (grs, nameof(GrammarResolverSimple.GetArg), null),
+      (grs, nameof(GrammarResolverSimple.ResolveNumCase), null),
+      (grs, nameof(GrammarResolverSimple.ResolveReplace), null),
+      (grs, nameof(GrammarResolverSimple.ResolveFunction), null));
+    count += PatchGrammarResolverSimpleWorkingFlags(harmony, grs);
+    count += PatchAllScratchOverloads(
+      harmony, genConstruct, nameof(GenConstruct.CanConstruct));
+
     // Instance scratch fields shared across pawns on a map or ideo
     count += PatchInstanceScratchBuffers(harmony);
 
@@ -587,7 +719,31 @@ internal static partial class ParallelHazardGuards {
     ClearList(_workerInvTmpThingList);
     ClearList(_workerInvTmpItemsToKeep);
     ClearList(_workerStunTmpAdaptationTicksLeft);
+    ClearList(_workerGrseArgsLabels);
+    ClearList(_workerGrseArgsObjects);
+    ClearStringBuilder(_workerGrsTmpResultBuffer);
+    ClearStringBuilder(_workerGrsTmpSymbolBuffer);
+    ClearStringBuilder(_workerGrsTmpSymbolObjectLabel);
+    ClearStringBuilder(_workerGrsTmpSymbolSubSymbol);
+    ClearStringBuilder(_workerGrsTmpSymbolFunction);
+    ClearStringBuilder(_workerGrsTmpSymbolArgs);
+    ClearStringBuilder(_workerGrsTmpSymbolFunctionArgs);
+    ClearList(_workerGrsTmpArgsLabels);
+    ClearList(_workerGrsTmpArgsObjects);
+    ClearStringBuilder(_workerGrsTmpArg);
+    ClearList(_workerGrsNumCaseArgs);
+    ClearList(_workerGrsReplaceArgs);
+    ClearList(_workerGrsFunctionArgs);
+    ClearList(_workerGenConstructTmpIdeoNames);
+    _workerGrsFormatterWorking = false;
+    _workerGrsSymbolParserWorking = false;
     _workerWantedPlantDef = null;
+  }
+
+  private static void ClearStringBuilder(StringBuilder? sb) {
+    if (sb != null && sb.Length > 0) {
+      sb.Length = 0;
+    }
   }
 
   private static void ClearList<T>(List<T>? list) {
@@ -1068,6 +1224,86 @@ internal static partial class ParallelHazardGuards {
         new List<KeyValuePair<DamageDef, int>>())
       : _vanillaStunTmpAdaptationTicksLeft!;
 
+  private static List<string> GetGrseArgsLabels() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerGrseArgsLabels ??= new List<string>())
+      : _vanillaGrseArgsLabels!;
+
+  private static List<object> GetGrseArgsObjects() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerGrseArgsObjects ??= new List<object>())
+      : _vanillaGrseArgsObjects!;
+
+  private static StringBuilder GetGrsTmpResultBuffer() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerGrsTmpResultBuffer ??= new StringBuilder())
+      : _vanillaGrsTmpResultBuffer!;
+
+  private static StringBuilder GetGrsTmpSymbolBuffer() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerGrsTmpSymbolBuffer ??= new StringBuilder())
+      : _vanillaGrsTmpSymbolBuffer!;
+
+  private static StringBuilder GetGrsTmpSymbolObjectLabel() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerGrsTmpSymbolObjectLabel ??= new StringBuilder())
+      : _vanillaGrsTmpSymbolObjectLabel!;
+
+  private static StringBuilder GetGrsTmpSymbolSubSymbol() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerGrsTmpSymbolSubSymbol ??= new StringBuilder())
+      : _vanillaGrsTmpSymbolSubSymbol!;
+
+  private static StringBuilder GetGrsTmpSymbolFunction() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerGrsTmpSymbolFunction ??= new StringBuilder())
+      : _vanillaGrsTmpSymbolFunction!;
+
+  private static StringBuilder GetGrsTmpSymbolArgs() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerGrsTmpSymbolArgs ??= new StringBuilder())
+      : _vanillaGrsTmpSymbolArgs!;
+
+  private static StringBuilder GetGrsTmpSymbolFunctionArgs() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerGrsTmpSymbolFunctionArgs ??= new StringBuilder())
+      : _vanillaGrsTmpSymbolFunctionArgs!;
+
+  private static List<string> GetGrsTmpArgsLabels() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerGrsTmpArgsLabels ??= new List<string>())
+      : _vanillaGrsTmpArgsLabels!;
+
+  private static List<object> GetGrsTmpArgsObjects() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerGrsTmpArgsObjects ??= new List<object>())
+      : _vanillaGrsTmpArgsObjects!;
+
+  private static StringBuilder GetGrsTmpArg() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerGrsTmpArg ??= new StringBuilder())
+      : _vanillaGrsTmpArg!;
+
+  private static List<string> GetGrsNumCaseArgs() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerGrsNumCaseArgs ??= new List<string>())
+      : _vanillaGrsNumCaseArgs!;
+
+  private static List<string> GetGrsReplaceArgs() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerGrsReplaceArgs ??= new List<string>())
+      : _vanillaGrsReplaceArgs!;
+
+  private static List<string> GetGrsFunctionArgs() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerGrsFunctionArgs ??= new List<string>())
+      : _vanillaGrsFunctionArgs!;
+
+  private static List<string> GetGenConstructTmpIdeoNames() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerGenConstructTmpIdeoNames ??= new List<string>())
+      : _vanillaGenConstructTmpIdeoNames!;
+
   private readonly record struct ScratchListFrame(
     bool Active,
     List<ThinkNode>? Previous);
@@ -1110,6 +1346,123 @@ internal static partial class ParallelHazardGuards {
     if (current != null) {
       ThreadStaticLists<ThinkNode>.Return(current);
     }
+  }
+
+  // ---- GrammarResolverSimple re-entrancy flags TLS isolation ----
+
+  private static int PatchGrammarResolverSimpleWorkingFlags(
+    Harmony harmony,
+    Type grs) {
+    int count = 0;
+
+    FieldInfo? fmtField = AccessTools.Field(grs, "formatterWorking");
+    if (fmtField != null &&
+        fmtField.IsStatic &&
+        fmtField.FieldType == typeof(bool)) {
+      _grsFormatterWorkingField = fmtField;
+      _grsFormatterWorkingRef =
+        AccessTools.StaticFieldRefAccess<bool>(fmtField);
+      count += HarmonyPatchHelper.PatchOptional(
+        harmony,
+        grs,
+        nameof(GrammarResolverSimple.Formatted),
+        null,
+        typeof(ParallelHazardGuards),
+        transpiler: nameof(TranspileGrsWorkingFlags));
+    }
+
+    FieldInfo? symField = AccessTools.Field(grs, "symbolParserWorking");
+    if (symField != null &&
+        symField.IsStatic &&
+        symField.FieldType == typeof(bool)) {
+      _grsSymbolParserWorkingField = symField;
+      _grsSymbolParserWorkingRef =
+        AccessTools.StaticFieldRefAccess<bool>(symField);
+      count += HarmonyPatchHelper.PatchOptional(
+        harmony,
+        grs,
+        "TryResolveInner",
+        null,
+        typeof(ParallelHazardGuards),
+        transpiler: nameof(TranspileGrsWorkingFlags));
+    }
+
+    return count;
+  }
+
+  private static IEnumerable<CodeInstruction> TranspileGrsWorkingFlags(
+    IEnumerable<CodeInstruction> instructions) {
+    FieldInfo? fmtField = _grsFormatterWorkingField;
+    FieldInfo? symField = _grsSymbolParserWorkingField;
+    MethodInfo fmtGet = HarmonyPatchHelper.RequireMethod(
+      typeof(ParallelHazardGuards), nameof(GetGrsFormatterWorking));
+    MethodInfo fmtSet = HarmonyPatchHelper.RequireMethod(
+      typeof(ParallelHazardGuards), nameof(SetGrsFormatterWorking));
+    MethodInfo symGet = HarmonyPatchHelper.RequireMethod(
+      typeof(ParallelHazardGuards), nameof(GetGrsSymbolParserWorking));
+    MethodInfo symSet = HarmonyPatchHelper.RequireMethod(
+      typeof(ParallelHazardGuards), nameof(SetGrsSymbolParserWorking));
+
+    foreach (CodeInstruction instr in instructions) {
+      if (instr.opcode == OpCodes.Ldsfld) {
+        if (fmtField != null && Equals(instr.operand, fmtField)) {
+          yield return new CodeInstruction(OpCodes.Call, fmtGet) {
+            labels = instr.labels,
+            blocks = instr.blocks
+          };
+          continue;
+        }
+        if (symField != null && Equals(instr.operand, symField)) {
+          yield return new CodeInstruction(OpCodes.Call, symGet) {
+            labels = instr.labels,
+            blocks = instr.blocks
+          };
+          continue;
+        }
+      } else if (instr.opcode == OpCodes.Stsfld) {
+        if (fmtField != null && Equals(instr.operand, fmtField)) {
+          yield return new CodeInstruction(OpCodes.Call, fmtSet) {
+            labels = instr.labels,
+            blocks = instr.blocks
+          };
+          continue;
+        }
+        if (symField != null && Equals(instr.operand, symField)) {
+          yield return new CodeInstruction(OpCodes.Call, symSet) {
+            labels = instr.labels,
+            blocks = instr.blocks
+          };
+          continue;
+        }
+      }
+      yield return instr;
+    }
+  }
+
+  private static bool GetGrsFormatterWorking() =>
+    ParallelTickContext.IsWorkerThread
+      ? _workerGrsFormatterWorking
+      : _grsFormatterWorkingRef!();
+
+  private static void SetGrsFormatterWorking(bool value) {
+    if (ParallelTickContext.IsWorkerThread) {
+      _workerGrsFormatterWorking = value;
+      return;
+    }
+    _grsFormatterWorkingRef!() = value;
+  }
+
+  private static bool GetGrsSymbolParserWorking() =>
+    ParallelTickContext.IsWorkerThread
+      ? _workerGrsSymbolParserWorking
+      : _grsSymbolParserWorkingRef!();
+
+  private static void SetGrsSymbolParserWorking(bool value) {
+    if (ParallelTickContext.IsWorkerThread) {
+      _workerGrsSymbolParserWorking = value;
+      return;
+    }
+    _grsSymbolParserWorkingRef!() = value;
   }
 
   // ---- WorkGiver_Grower.wantedPlantDef TLS isolation (lock-free) ----

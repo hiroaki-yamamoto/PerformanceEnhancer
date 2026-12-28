@@ -117,7 +117,10 @@ public sealed class ParallelPawnTickModule : PatchModuleBase {
     "MechanitorControlGroup",
     "JobDriver",
     "JobUtility",
-    "StunHandler"
+    "StunHandler",
+    "GrammarResolverSimple",
+    "GrammarResolverSimpleStringExtensions",
+    "GenConstruct"
   };
 
   /// <summary>
