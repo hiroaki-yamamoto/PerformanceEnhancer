@@ -468,6 +468,26 @@ internal static partial class ParallelHazardGuards {
     return false;
   }
 
+  private static bool PrefixToilMakerReturnToPool(
+    Toil? toil,
+    out bool __state) {
+    if (!ParallelTickContext.IsWorkerThread) {
+      __state = false;
+      return true;
+    }
+    __state = false;
+    if (toil != null) {
+      // Defer Toil.Clear() and pool return until after the parallel barrier
+      // so no concurrent JobDriver tick can observe a cleared or reused Toil.
+      ParallelPawnTickModule.CommitQueue.Enqueue(() => {
+        if (!toil.inPool) {
+          ToilMaker.ReturnToPool(toil);
+        }
+      });
+    }
+    return false;
+  }
+
   private static void EnterTickListLock(out bool __state) =>
     EnterLock(TickListLock, out __state);
 

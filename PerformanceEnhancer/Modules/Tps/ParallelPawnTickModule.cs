@@ -112,7 +112,9 @@ public sealed class ParallelPawnTickModule : PatchModuleBase {
     "Hediff_BandNode",
     "Pawn_MechanitorTracker",
     "MechanitorUtility",
-    "MechanitorControlGroup"
+    "MechanitorControlGroup",
+    "JobDriver",
+    "JobUtility"
   };
 
   /// <summary>

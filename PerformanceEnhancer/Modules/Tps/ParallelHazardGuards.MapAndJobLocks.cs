@@ -1,5 +1,7 @@
 using System.Collections.Frozen;
 using System.Reflection;
+using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
 using HarmonyLib;
 using PerformanceEnhancer.Core.Parallel;
 using RimWorld;
@@ -418,10 +420,36 @@ internal static partial class ParallelHazardGuards {
     count += PatchGuardByName(
       harmony, typeof(ToilMaker), nameof(ToilMaker.ReturnToPool),
       new[] { typeof(Toil) },
-      nameof(EnterJobPoolLock), nameof(ExitJobPoolLock));
+      nameof(PrefixToilMakerReturnToPool), nameof(ExitJobPoolLock));
     count += PatchAllOverloads(
       harmony, typeof(UniqueIDsManager), "GetNextID",
       nameof(EnterJobPoolLock), nameof(ExitJobPoolLock));
+
+    // JobDriver / JobUtility: keep DriverTick and DriverTickInterval
+    // lock-free for full multi-core parallelism while preventing cross-pawn
+    // StartJob/EndCurrentJob/CleanupCurrentJob races from causing NREs on
+    // CurToil, startingJob, job.mote, cleared toils, or reused Toil objects.
+    Type jobDriverType = typeof(JobDriver);
+    count += HarmonyPatchHelper.PatchOptional(
+      harmony, jobDriverType, nameof(JobDriver.ClearToils), Type.EmptyTypes,
+      typeof(ParallelHazardGuards),
+      prefix: nameof(PrefixJobDriverClearToils),
+      prefixPriority: Priority.First);
+    count += HarmonyPatchHelper.PatchOptional(
+      harmony, jobDriverType, nameof(JobDriver.DriverTick), Type.EmptyTypes,
+      typeof(ParallelHazardGuards),
+      prefix: nameof(PrefixJobDriverSkipIfStale),
+      transpiler: nameof(TranspileJobDriverDriverTick),
+      prefixPriority: Priority.First);
+    count += HarmonyPatchHelper.PatchOptional(
+      harmony, jobDriverType, nameof(JobDriver.DriverTickInterval),
+      new[] { typeof(int) },
+      typeof(ParallelHazardGuards),
+      prefix: nameof(PrefixJobDriverSkipIfStale),
+      transpiler: nameof(TranspileJobDriverDriverTickInterval),
+      prefixPriority: Priority.First);
+    count += PatchAllWrappedSimulationLock(
+      harmony, typeof(JobUtility), nameof(JobUtility.TryStartErrorRecoverJob));
 
     // GenSpawn.Spawn (First/Last priority covers foreign prefixes/postfixes
     // such as Replace_Stuff.NewThing.TransferSettings and unguarded callers
@@ -697,6 +725,347 @@ internal static partial class ParallelHazardGuards {
     }
     return true;
   }
+
+  private static bool PrefixJobDriverClearToils(JobDriver __instance) {
+    if (!ParallelTickContext.IsWorkerThread) {
+      return true;
+    }
+    if (__instance != null) {
+      // Defer ClearToils (toils.Clear() and Toil.ReturnToPool) until after
+      // the parallel barrier so concurrent DriverTick / DriverTickInterval
+      // calls still inspecting this driver cannot observe an emptied toils
+      // list or cleared Toil fields.
+      ParallelPawnTickModule.CommitQueue.Enqueue(__instance.ClearToils);
+    }
+    return false;
+  }
+
+  private static bool PrefixJobDriverSkipIfStale(JobDriver __instance) {
+    if (!ParallelTickContext.IsWorkerThread || __instance == null) {
+      return true;
+    }
+    return GetMatchingActiveJob(__instance) != null;
+  }
+
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  private static Job? GetMatchingActiveJob(JobDriver driver) {
+    if (driver.ended) {
+      return null;
+    }
+    Job? job = driver.job;
+    Pawn? pawn = driver.pawn;
+    if (job == null || pawn == null) {
+      return null;
+    }
+    Job? curJob = pawn.CurJob;
+    return curJob == job ? curJob : null;
+  }
+
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  private static void MaintainJobMoteSafe(JobDriver driver) {
+    Job? job = driver.job;
+    job?.mote?.Maintain();
+  }
+
+  private static IEnumerable<CodeInstruction> TranspileJobDriverDriverTick(
+    IEnumerable<CodeInstruction> instructions,
+    ILGenerator il) {
+    return TranspileJobDriverTickCommon(
+      instructions, il, isInterval: false);
+  }
+
+  private static IEnumerable<CodeInstruction>
+    TranspileJobDriverDriverTickInterval(
+      IEnumerable<CodeInstruction> instructions,
+      ILGenerator il) {
+    return TranspileJobDriverTickCommon(
+      instructions, il, isInterval: true);
+  }
+
+  private static IEnumerable<CodeInstruction> TranspileJobDriverTickCommon(
+    IEnumerable<CodeInstruction> instructions,
+    ILGenerator il,
+    bool isInterval) {
+    List<CodeInstruction> codes = instructions.ToList();
+    if (codes.Count == 0 || codes[^1].opcode != OpCodes.Ret) {
+      return codes;
+    }
+
+    MethodInfo? getCurToil = AccessTools.PropertyGetter(
+      typeof(JobDriver), "CurToil");
+    MethodInfo? checkEndOrFail = AccessTools.Method(
+      typeof(JobDriver), "CheckCurrentToilEndOrFail", Type.EmptyTypes);
+    MethodInfo? getCurJob = AccessTools.PropertyGetter(
+      typeof(Pawn), nameof(Pawn.CurJob));
+    FieldInfo? pawnField = AccessTools.Field(typeof(JobDriver), "pawn");
+    FieldInfo? jobField = AccessTools.Field(typeof(JobDriver), "job");
+    FieldInfo? endedField = AccessTools.Field(typeof(JobDriver), "ended");
+    FieldInfo? moteField = AccessTools.Field(typeof(Job), nameof(Job.mote));
+    FieldInfo? defaultCompleteModeField = AccessTools.Field(
+      typeof(Toil), nameof(Toil.defaultCompleteMode));
+    FieldInfo? preTickField = AccessTools.Field(
+      typeof(Toil),
+      isInterval
+        ? nameof(Toil.preTickIntervalActions)
+        : nameof(Toil.preTickActions));
+    FieldInfo? tickActionField = AccessTools.Field(
+      typeof(Toil),
+      isInterval
+        ? nameof(Toil.tickIntervalAction)
+        : nameof(Toil.tickAction));
+    MethodInfo? moteMaintain = AccessTools.Method(
+      typeof(Mote), nameof(Mote.Maintain), Type.EmptyTypes);
+
+    if (getCurToil == null ||
+        getCurJob == null ||
+        pawnField == null ||
+        jobField == null ||
+        endedField == null ||
+        preTickField == null ||
+        tickActionField == null ||
+        (!isInterval &&
+         (checkEndOrFail == null ||
+          defaultCompleteModeField == null ||
+          moteField == null ||
+          moteMaintain == null))) {
+      return codes;
+    }
+
+    MethodInfo getMatchingActiveJob = HarmonyPatchHelper.RequireMethod(
+      typeof(ParallelHazardGuards), nameof(GetMatchingActiveJob));
+    MethodInfo maintainJobMoteSafe = HarmonyPatchHelper.RequireMethod(
+      typeof(ParallelHazardGuards), nameof(MaintainJobMoteSafe));
+
+    LocalBuilder curToilLocal = il.DeclareLocal(typeof(Toil));
+    LocalBuilder jobLocal = il.DeclareLocal(typeof(Job));
+    Label retLabel = il.DefineLabel();
+
+    bool seenCheckEndOrFail = isInterval;
+    bool pendingTickActionSnapshot = false;
+    int snapshotCount = 0;
+    int cachedLoadCount = 0;
+    int jobCheckCount = 0;
+    int moteCheckCount = 0;
+    var output = new List<CodeInstruction>(codes.Count + 32);
+
+    // Track original indices that receive continuation labels after a
+    // startingJob stfld so jumps land cleanly without extra nop instructions.
+    Label? pendingContinueLabel = null;
+
+    for (int i = 0; i < codes.Count; i++) {
+      CodeInstruction cur = codes[i];
+      if (pendingContinueLabel.HasValue) {
+        var cloned = cur.Clone();
+        cloned.labels.Add(pendingContinueLabel.Value);
+        cur = cloned;
+        pendingContinueLabel = null;
+      }
+
+      if (!isInterval &&
+          cur.opcode == OpCodes.Call &&
+          Equals(cur.operand, checkEndOrFail)) {
+        seenCheckEndOrFail = true;
+        output.Add(cur);
+        continue;
+      }
+
+      // Guard `startingJob = pawn.CurJob; startingJobId = startingJob.loadID;`
+      // against mid-tick job end/replacement by another worker thread.
+      if (i + 3 < codes.Count &&
+          cur.opcode == OpCodes.Ldarg_0 &&
+          codes[i + 1].opcode == OpCodes.Ldfld &&
+          Equals(codes[i + 1].operand, pawnField) &&
+          codes[i + 2].opcode == OpCodes.Callvirt &&
+          Equals(codes[i + 2].operand, getCurJob) &&
+          codes[i + 3].opcode == OpCodes.Stfld &&
+          codes[i + 3].operand is FieldInfo stField &&
+          stField.Name == "startingJob" &&
+          HasNoLabelsOrBlocks(codes, i + 1, 3)) {
+        var firstLdArg = new CodeInstruction(OpCodes.Ldarg_0);
+        firstLdArg.labels.AddRange(cur.labels);
+        firstLdArg.blocks.AddRange(cur.blocks);
+        var callMatch = new CodeInstruction(
+          OpCodes.Call, getMatchingActiveJob);
+        var dupInstr = new CodeInstruction(OpCodes.Dup);
+        var storeJob = new CodeInstruction(OpCodes.Stloc, jobLocal);
+        var stfldInstr = codes[i + 3];
+        var loadJob = new CodeInstruction(OpCodes.Ldloc, jobLocal);
+        Label contLabel = il.DefineLabel();
+        var brTrue = new CodeInstruction(OpCodes.Brtrue, contLabel);
+        var leaveRet = new CodeInstruction(OpCodes.Leave, retLabel);
+
+        output.Add(firstLdArg);
+        output.Add(callMatch);
+        output.Add(dupInstr);
+        output.Add(storeJob);
+        output.Add(stfldInstr);
+        output.Add(loadJob);
+        output.Add(brTrue);
+        output.Add(leaveRet);
+        pendingContinueLabel = contLabel;
+        jobCheckCount++;
+        i += 3;
+        continue;
+      }
+
+      // Replace `if (job.mote != null) job.mote.Maintain();` with null-safe
+      // helper to prevent races on job clearing at the end of DriverTick.
+      if (!isInterval &&
+          i + 7 < codes.Count &&
+          cur.opcode == OpCodes.Ldarg_0 &&
+          codes[i + 1].opcode == OpCodes.Ldfld &&
+          Equals(codes[i + 1].operand, jobField) &&
+          codes[i + 2].opcode == OpCodes.Ldfld &&
+          Equals(codes[i + 2].operand, moteField) &&
+          (codes[i + 3].opcode == OpCodes.Brfalse ||
+           codes[i + 3].opcode == OpCodes.Brfalse_S) &&
+          codes[i + 4].opcode == OpCodes.Ldarg_0 &&
+          codes[i + 5].opcode == OpCodes.Ldfld &&
+          Equals(codes[i + 5].operand, jobField) &&
+          codes[i + 6].opcode == OpCodes.Ldfld &&
+          Equals(codes[i + 6].operand, moteField) &&
+          codes[i + 7].opcode == OpCodes.Callvirt &&
+          Equals(codes[i + 7].operand, moteMaintain) &&
+          HasNoLabelsOrBlocks(codes, i + 1, 7)) {
+        var firstLdArg = new CodeInstruction(OpCodes.Ldarg_0);
+        firstLdArg.labels.AddRange(cur.labels);
+        firstLdArg.blocks.AddRange(cur.blocks);
+        output.Add(firstLdArg);
+        output.Add(new CodeInstruction(OpCodes.Call, maintainJobMoteSafe));
+        moteCheckCount++;
+        i += 7;
+        continue;
+      }
+
+      // Replace CurToil reads after CheckCurrentToilEndOrFail with a single
+      // snapshot per phase (leaving `CurToil != curToil` toil-change checks
+      // intact so preTickActions transitions continue to behave identically).
+      if (seenCheckEndOrFail &&
+          i + 2 < codes.Count &&
+          cur.opcode == OpCodes.Ldarg_0 &&
+          codes[i + 1].opcode == OpCodes.Call &&
+          Equals(codes[i + 1].operand, getCurToil) &&
+          HasNoLabelsOrBlocks(codes, i + 1, 1)) {
+        CodeInstruction next = codes[i + 2];
+        bool isModeRead = !isInterval &&
+          next.opcode == OpCodes.Ldfld &&
+          Equals(next.operand, defaultCompleteModeField);
+        bool isPreTickRead = next.opcode == OpCodes.Ldfld &&
+          Equals(next.operand, preTickField);
+        bool isPreTickStore = IsStlocOpcode(next.opcode);
+        bool isTickActionRead = next.opcode == OpCodes.Ldfld &&
+          Equals(next.operand, tickActionField);
+
+        if (isModeRead ||
+            isPreTickRead ||
+            isPreTickStore ||
+            isTickActionRead) {
+          bool needSnapshot =
+            snapshotCount == 0 ||
+            (isTickActionRead && !pendingTickActionSnapshot);
+          if (isTickActionRead) {
+            pendingTickActionSnapshot = true;
+          }
+
+          if (needSnapshot) {
+            EmitActiveCurToilSnapshot(
+              output,
+              cur,
+              endedField,
+              getCurToil,
+              curToilLocal,
+              retLabel,
+              il);
+            snapshotCount++;
+          } else {
+            var loadCached = new CodeInstruction(OpCodes.Ldloc, curToilLocal);
+            loadCached.labels.AddRange(cur.labels);
+            loadCached.blocks.AddRange(cur.blocks);
+            output.Add(loadCached);
+            cachedLoadCount++;
+          }
+          i += 1;
+          continue;
+        }
+      }
+
+      output.Add(cur);
+    }
+
+    bool valid = isInterval
+      ? snapshotCount == 2 && cachedLoadCount >= 1 && jobCheckCount == 1
+      : snapshotCount == 2 &&
+        cachedLoadCount >= 6 &&
+        jobCheckCount == 1 &&
+        moteCheckCount == 1;
+    if (!valid || pendingContinueLabel.HasValue) {
+      Log.Warning(
+        "[PerformanceEnhancer] Skipped JobDriver." +
+        (isInterval ? nameof(JobDriver.DriverTickInterval)
+                    : nameof(JobDriver.DriverTick)) +
+        " transpiler due to unexpected IL pattern " +
+        $"(snapshots={snapshotCount}, cached={cachedLoadCount}, " +
+        $"jobs={jobCheckCount}, motes={moteCheckCount}).");
+      return codes;
+    }
+
+    var finalRet = output[^1].Clone();
+    finalRet.labels.Add(retLabel);
+    output[^1] = finalRet;
+    return output;
+  }
+
+  private static void EmitActiveCurToilSnapshot(
+    List<CodeInstruction> output,
+    CodeInstruction firstInstr,
+    FieldInfo endedField,
+    MethodInfo getCurToil,
+    LocalBuilder curToilLocal,
+    Label retLabel,
+    ILGenerator il) {
+    Label nullBranch = il.DefineLabel();
+    Label readyBranch = il.DefineLabel();
+
+    var loadThis = new CodeInstruction(OpCodes.Ldarg_0);
+    loadThis.labels.AddRange(firstInstr.labels);
+    loadThis.blocks.AddRange(firstInstr.blocks);
+    output.Add(loadThis);
+    output.Add(new CodeInstruction(OpCodes.Ldfld, endedField));
+    output.Add(new CodeInstruction(OpCodes.Brtrue, nullBranch));
+    output.Add(new CodeInstruction(OpCodes.Ldarg_0));
+    output.Add(new CodeInstruction(OpCodes.Call, getCurToil));
+    output.Add(new CodeInstruction(OpCodes.Dup));
+    output.Add(new CodeInstruction(OpCodes.Stloc, curToilLocal));
+    output.Add(new CodeInstruction(OpCodes.Brfalse, nullBranch));
+    output.Add(new CodeInstruction(OpCodes.Br, readyBranch));
+    var nullLeave = new CodeInstruction(OpCodes.Leave, retLabel);
+    nullLeave.labels.Add(nullBranch);
+    output.Add(nullLeave);
+    var loadCached = new CodeInstruction(OpCodes.Ldloc, curToilLocal);
+    loadCached.labels.Add(readyBranch);
+    output.Add(loadCached);
+  }
+
+  private static bool HasNoLabelsOrBlocks(
+    List<CodeInstruction> codes,
+    int startIndex,
+    int count) {
+    for (int i = 0; i < count; i++) {
+      CodeInstruction c = codes[startIndex + i];
+      if (c.labels.Count > 0 || c.blocks.Count > 0) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private static bool IsStlocOpcode(OpCode op) =>
+    op == OpCodes.Stloc_0 ||
+    op == OpCodes.Stloc_1 ||
+    op == OpCodes.Stloc_2 ||
+    op == OpCodes.Stloc_3 ||
+    op == OpCodes.Stloc_S ||
+    op == OpCodes.Stloc;
 
   private static void SnapshotAttackTargetListPostfix(
     ref List<IAttackTarget>? __result) {
