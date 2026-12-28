@@ -45,10 +45,12 @@ internal static partial class ParallelHazardGuards {
   //        only PawnsFinder queries release Level 2e read before filtering
   //        lock-free. Unspawned / world-level queries remain on Level 1.
   //      - ReservationLock (RW), CapacityCacheLock (RW), RoomStatsLock (RW),
-  //        ListerMergeablesLock (RW), ResourceCounterLock (RW): writers
-  //        acquire Level 1 -> Level 2 write; pure/fast-path readers acquire
-  //        Level 2 read only (ReservationLock readers may call Level 3
-  //        PhysicalReservationLock reads).
+  //        ListerMergeablesLock (RW), ResourceCounterLock (RW),
+  //        ListerBuildingsLock (RW), per-mechanitor MechanitorSyncState:
+  //        writers acquire Level 1 -> Level 2 write; pure/fast-path readers
+  //        acquire Level 2 read only (ReservationLock readers may call
+  //        Level 3 PhysicalReservationLock reads). Unspawned / world-level
+  //        queries remain on Level 1.
   //      - Pure-leaf Level 2 locks: TaleManagerLock (RW), HiddenItemsLock
   //        (RW), RealtimeMoteLock.
   //
@@ -121,6 +123,7 @@ internal static partial class ParallelHazardGuards {
     count += PatchJobSearchOptimisticSafety(harmony);
     count += PatchJobAndResourceSafety(harmony);
     count += PatchSimplePoolSafety(harmony);
+    count += PatchMechanitorAndRelationsSafety(harmony);
     count += PatchForeignModSafety(harmony);
     return count;
   }
@@ -136,6 +139,7 @@ internal static partial class ParallelHazardGuards {
     ClearWorkSettingsCaches();
     ClearPathFindingCaches();
     ClearJobSearchCaches();
+    ClearMechanitorAndBuildingCaches();
   }
 
   /// <summary>
@@ -147,6 +151,7 @@ internal static partial class ParallelHazardGuards {
     ClearWorkerWorkSettingsBuffers();
     ClearWorkerPeekCells();
     ClearWorkerJobSearchBuffers();
+    ClearWorkerMechanitorBuffers();
     ClearWorkerForeignBuffers();
   }
 

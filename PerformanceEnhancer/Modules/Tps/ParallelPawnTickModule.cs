@@ -107,7 +107,12 @@ public sealed class ParallelPawnTickModule : PatchModuleBase {
     "Toils_Recipe",
     "TradeSession",
     "FindAndTrade",
-    "PawnComponentsUtility"
+    "PawnComponentsUtility",
+    "ListerBuildings",
+    "Hediff_BandNode",
+    "Pawn_MechanitorTracker",
+    "MechanitorUtility",
+    "MechanitorControlGroup"
   };
 
   /// <summary>
