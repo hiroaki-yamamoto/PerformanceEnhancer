@@ -396,13 +396,15 @@ internal static partial class ParallelHazardGuards {
     // WorkRoles) are attached or priorities are uninitialized.
     count += PatchWorkSettingsConcurrentSafety(harmony);
 
-    // WorkGiver_DoBill static scratch buffers
+    // WorkGiver_DoBill scratch buffers are TLS-isolated in
+    // ParallelHazardGuards.DoBill.cs; only fall back to SimulationLock if
+    // isolation failed or a foreign Harmony patch is attached.
     Type doBill = typeof(WorkGiver_DoBill);
-    count += PatchSimulationLockOverloads(
+    count += PatchDoBillSearchLockIfNeeded(
       harmony, doBill, "TryFindBestIngredientsHelper");
-    count += PatchSimulationLockOverloads(
+    count += PatchDoBillSearchLockIfNeeded(
       harmony, doBill, "TryFindBestBillIngredientsInSet_AllowMix");
-    count += PatchSimulationLockOverloads(
+    count += PatchDoBillSearchLockIfNeeded(
       harmony, doBill, "TryFindBestIngredientsInSet_NoMixHelper");
 
     // JobMaker / ToilMaker / UniqueIDsManager

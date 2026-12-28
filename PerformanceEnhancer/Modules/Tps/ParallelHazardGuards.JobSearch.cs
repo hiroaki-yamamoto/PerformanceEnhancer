@@ -222,14 +222,10 @@ internal static partial class ParallelHazardGuards {
     count += PatchAllWrappedSimulationLock(
       harmony, typeof(SpectatorCellFinder), "FindSingleBestSide");
 
-    // WorkGiver_DoBill.JobOnThing invokes StartOrResumeBillJob which mutates
-    // static missingIngredients / tmpMissingUniqueIngredients outside
-    // TryFindBestIngredientsHelper. Wrapping JobOnThing also keeps each
-    // bill check atomic without nested lock churn.
-    count += PatchAllWrappedSimulationLock(
-      harmony,
-      typeof(WorkGiver_DoBill),
-      nameof(WorkGiver_DoBill.JobOnThing));
+    // WorkGiver_DoBill.JobOnThing runs optimistically once scratch buffers,
+    // JobFailReason, HaulSources, and BillStack guards are active. Fall back
+    // to SimulationLock when setup failed or a foreign patch is attached.
+    count += PatchDoBillJobOnThingLockIfNeeded(harmony);
 
     // RecipeWorkerCounter.CountProducts / GetCarriedCount inspect carried
     // items (and OuterrealmStorage prefixes CountProducts). Serialize

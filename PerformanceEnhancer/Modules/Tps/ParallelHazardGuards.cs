@@ -61,7 +61,8 @@ internal static partial class ParallelHazardGuards {
   //        PhysicalReservationLock (RW), AttackReservationLock (RW),
   //        JobPoolLock, PawnPathPoolLock, PathFinder QueueLock/PoolLock/
   //        DeltaLock, RegionTopologyLock (RW), ReachabilityCacheLock (RW),
-  //        TickListLock, MapDrawerLock, BattleLogLock, LoopGuardReportedLock.
+  //        TickListLock, MapDrawerLock, BattleLogLock, LoopGuardReportedLock,
+  //        HaulSourcesLock (RW), BillStackLock (RW).
   private static readonly Lock SimulationLock = new();
 
   // Level 2 subsystem RW / leaf locks
@@ -116,8 +117,10 @@ internal static partial class ParallelHazardGuards {
     count += PatchBattleLogSafety(harmony);
     count += PatchTickListRegistration(harmony);
     // Isolate scratch buffers before hazard-site lock selection so
-    // ReservationManager.CanReserve observes _reservationTmpReserversIsolated.
+    // ReservationManager.CanReserve observes _reservationTmpReserversIsolated
+    // and WorkGiver_DoBill lock selection observes _doBillScratchIsolated.
     count += PatchAllScratchBuffers(harmony);
+    count += PatchWorkGiverDoBillSafety(harmony);
     count += PatchHazardSites(harmony);
     count += PatchMapAndPathSafety(harmony);
     count += PatchJobSearchOptimisticSafety(harmony);
@@ -137,6 +140,7 @@ internal static partial class ParallelHazardGuards {
     ClearConcurrentSnapshotCaches();
     ClearMapPawnsCaches();
     ClearWorkSettingsCaches();
+    ClearDoBillCaches();
     ClearPathFindingCaches();
     ClearJobSearchCaches();
     ClearMechanitorAndBuildingCaches();
@@ -149,6 +153,7 @@ internal static partial class ParallelHazardGuards {
   public static void ClearWorkerBuffers() {
     ClearWorkerScratchBuffers();
     ClearWorkerWorkSettingsBuffers();
+    ClearWorkerDoBillBuffers();
     ClearWorkerPeekCells();
     ClearWorkerJobSearchBuffers();
     ClearWorkerMechanitorBuffers();
