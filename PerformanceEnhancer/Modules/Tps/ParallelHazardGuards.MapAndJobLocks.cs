@@ -118,29 +118,8 @@ internal static partial class ParallelHazardGuards {
     count += PatchReservationConcurrentSafety(harmony);
     count += PatchSiblingReservationManagers(harmony);
 
-    // 4. DesignationManager (designations dictionaries + tmpDesignations)
-    Type des = typeof(DesignationManager);
-    count += PatchSimulationLock(
-      harmony, des, nameof(DesignationManager.AddDesignation),
-      new[] { typeof(Designation) });
-    count += PatchSimulationLock(
-      harmony, des, nameof(DesignationManager.RemoveDesignation),
-      new[] { typeof(Designation) });
-    count += PatchSimulationLock(
-      harmony, des, nameof(DesignationManager.TryRemoveDesignation),
-      new[] { typeof(IntVec3), typeof(DesignationDef) });
-    count += PatchSimulationLock(
-      harmony, des, nameof(DesignationManager.RemoveAllDesignationsOn),
-      new[] { typeof(Thing), typeof(bool) });
-    count += PatchSimulationLock(
-      harmony, des, nameof(DesignationManager.TryRemoveDesignationOn),
-      new[] { typeof(Thing), typeof(DesignationDef) });
-    count += PatchSimulationLock(
-      harmony, des, nameof(DesignationManager.RemoveAllDesignationsOfDef),
-      new[] { typeof(DesignationDef) });
-    count += PatchSimulationLock(
-      harmony, des, nameof(DesignationManager.AllDesignationsAt),
-      new[] { typeof(IntVec3) });
+    // 4. DesignationManager (pure Level 3 leaf RW + TLS buffer).
+    count += PatchDesignationConcurrentSafety(harmony);
 
     // 5. MapPawns & PawnsFinder
     count += PatchMapPawnsAndPawnsFinder(harmony);
@@ -175,28 +154,8 @@ internal static partial class ParallelHazardGuards {
     // 11. PawnCapacitiesHandler (Level 2c RW lock + cache-hit fast path)
     count += PatchCapacitiesConcurrentSafety(harmony);
 
-    // 12. AttackTargetsCache locking + worker snapshot copy
-    Type atc = typeof(AttackTargetsCache);
-    count += PatchWrappedSimulationLockWithPostfix(
-      harmony,
-      atc,
-      nameof(AttackTargetsCache.GetPotentialTargetsFor),
-      new[] { typeof(IAttackTargetSearcher) },
-      nameof(SnapshotAttackTargetListPostfix));
-    count += PatchSimulationLock(
-      harmony, atc, "RegisterTarget", new[] { typeof(IAttackTarget) });
-    count += PatchSimulationLock(
-      harmony, atc, "DeregisterTarget", new[] { typeof(IAttackTarget) });
-    count += PatchSimulationLock(
-      harmony, atc, nameof(AttackTargetsCache.UpdateTarget),
-      new[] { typeof(IAttackTarget) });
-    count += PatchSimulationLock(
-      harmony, atc, nameof(AttackTargetsCache.Notify_FactionHostilityChanged),
-      new[] { typeof(Faction), typeof(Faction) });
-    count += PatchSimulationLock(
-      harmony, atc, "Notify_FactionAdded", new[] { typeof(Faction) });
-    count += PatchSimulationLock(
-      harmony, atc, "Notify_FactionRemoved", new[] { typeof(Faction) });
+    // 12. AttackTargetsCache (lock-free snapshot read + Level 3 write).
+    count += PatchAttackTargetsConcurrentSafety(harmony);
 
     // 13. TaleManager (Level 2f pure-leaf RW lock).
     count += PatchTaleManagerConcurrentSafety(harmony);
@@ -211,12 +170,7 @@ internal static partial class ParallelHazardGuards {
   private static int PatchAnomalyDiscoverySafety(Harmony harmony) {
     int count = 0;
 
-    count += PatchMethodsWrappedSimulationLock(
-      harmony,
-      typeof(EntityCodex),
-      nameof(EntityCodex.SetDiscovered),
-      nameof(EntityCodex.Discovered),
-      nameof(EntityCodex.Hidden));
+    count += PatchEntityCodexConcurrentSafety(harmony);
 
     count += PatchHiddenItemsConcurrentSafety(harmony);
 
@@ -230,34 +184,8 @@ internal static partial class ParallelHazardGuards {
   private static int PatchSiblingReservationManagers(Harmony harmony) {
     int count = 0;
 
-    count += PatchMethodsWrappedSimulationLock(
-      harmony,
-      typeof(PawnDestinationReservationManager),
-      nameof(PawnDestinationReservationManager.Reserve),
-      nameof(PawnDestinationReservationManager.MostRecentReservationFor),
-      nameof(PawnDestinationReservationManager.FirstObsoleteReservationFor),
-      nameof(
-        PawnDestinationReservationManager.FirstObsoleteReservationJobFor),
-      nameof(PawnDestinationReservationManager.IsReserved),
-      nameof(PawnDestinationReservationManager.CanReserve),
-      nameof(PawnDestinationReservationManager.FirstReserverOf),
-      nameof(PawnDestinationReservationManager.ReleaseAllObsoleteClaimedBy),
-      nameof(PawnDestinationReservationManager.ReleaseAllClaimedBy),
-      nameof(PawnDestinationReservationManager.ReleaseClaimedBy),
-      nameof(PawnDestinationReservationManager.Notify_FactionRemoved),
-      nameof(PawnDestinationReservationManager.ObsoleteAllClaimedBy));
-
-    count += PatchMethodsWrappedSimulationLock(
-      harmony,
-      typeof(EnrouteManager),
-      nameof(EnrouteManager.AddEnroute),
-      nameof(EnrouteManager.GetEnroute),
-      nameof(EnrouteManager.AnyEnrouteTo),
-      nameof(EnrouteManager.Notify_ContainerDespawned),
-      nameof(EnrouteManager.SendReservations),
-      nameof(EnrouteManager.ReleaseFor),
-      nameof(EnrouteManager.ReleaseAllClaimedBy),
-      nameof(EnrouteManager.InterruptEnroutePawns));
+    count += PatchPawnDestReservationConcurrentSafety(harmony);
+    count += PatchEnrouteConcurrentSafety(harmony);
 
     count += PatchPhysicalReservationSafety(harmony);
     count += PatchAttackReservationSafety(harmony);
@@ -319,26 +247,34 @@ internal static partial class ParallelHazardGuards {
         typeof(Thing).MakeByRefType(),
         typeof(Action<Thing, int>)
       });
-    count += PatchSimulationLock(
-      harmony, gp, "PlaceSpotQualityAt",
-      new[] {
-        typeof(IntVec3),
-        typeof(Rot4),
-        typeof(Map),
-        typeof(Thing),
-        typeof(IntVec3),
-        typeof(bool),
-        typeof(Predicate<IntVec3>)
-      });
+    if (!_genPlaceThingListIsolated) {
+      count += PatchSimulationLock(
+        harmony, gp, "PlaceSpotQualityAt",
+        new[] {
+          typeof(IntVec3),
+          typeof(Rot4),
+          typeof(Map),
+          typeof(Thing),
+          typeof(IntVec3),
+          typeof(bool),
+          typeof(Predicate<IntVec3>)
+        });
+    }
 
-    // CellFinder & Dijkstra<IntVec3>
-    count += PatchSimulationLock(
-      harmony,
-      typeof(CellFinder),
-      nameof(CellFinder.TryFindBestPawnStandCell),
-      new[] { typeof(Pawn), typeof(IntVec3).MakeByRefType(), typeof(bool) });
-    count += PatchSimulationLockOverloads(
-      harmony, typeof(Dijkstra<IntVec3>), "Run");
+    // CellFinder & Dijkstra<IntVec3> (lock-free when TLS scratch isolated).
+    if (!_cellFinderStandCellScratchIsolated) {
+      count += PatchSimulationLock(
+        harmony,
+        typeof(CellFinder),
+        nameof(CellFinder.TryFindBestPawnStandCell),
+        new[] {
+          typeof(Pawn), typeof(IntVec3).MakeByRefType(), typeof(bool)
+        });
+    }
+    if (!_dijkstraIntVec3ScratchIsolated) {
+      count += PatchSimulationLockOverloads(
+        harmony, typeof(Dijkstra<IntVec3>), "Run");
+    }
 
     count += PatchRoomSafety(harmony);
     return count;
@@ -599,6 +535,7 @@ internal static partial class ParallelHazardGuards {
     int count = 0;
 
     bool roomFastPath = TryBindRoomFastPath();
+    _roomExtraFastPathsBound = TryBindRoomExtraFastPaths();
     var simPrefix = new HarmonyMethod(patch, nameof(EnterRoomLock)) {
       priority = Priority.First
     };
@@ -613,10 +550,48 @@ internal static partial class ParallelHazardGuards {
       patch, nameof(ExitRoomStatsWrite)) {
       priority = Priority.Last
     };
+    var borderWritePrefix = new HarmonyMethod(
+      patch, nameof(EnterSimAndRoomStatsWriteWithBorderInvalidate)) {
+      priority = Priority.First
+    };
+    var borderWriteFinalizer = new HarmonyMethod(
+      patch, nameof(ExitRoomStatsWriteWithBorderInvalidate)) {
+      priority = Priority.Last
+    };
     var rolePrefix = new HarmonyMethod(patch, nameof(PrefixRoomGetRole)) {
       priority = Priority.First
     };
     var statPrefix = new HarmonyMethod(patch, nameof(PrefixRoomGetStat)) {
+      priority = Priority.First
+    };
+    var regionsPrefix = new HarmonyMethod(
+      patch, nameof(PrefixRoomGetRegions)) {
+      priority = Priority.First
+    };
+    var containedPrefix = new HarmonyMethod(
+      patch, nameof(PrefixRoomGetContainedAndAdjacentThings)) {
+      priority = Priority.First
+    };
+    var borderPrefix = new HarmonyMethod(
+      patch, nameof(PrefixRoomGetBorderCellsCached)) {
+      priority = Priority.First
+    };
+    var borderPostfix = new HarmonyMethod(
+      patch, nameof(PostfixRoomGetBorderCellsCached));
+    var borderExitFinalizer = new HarmonyMethod(
+      patch, nameof(ExitRoomBorderCellsWrite)) {
+      priority = Priority.Last
+    };
+    var vacuumPrefix = new HarmonyMethod(
+      patch, nameof(PrefixRoomGetVacuum)) {
+      priority = Priority.First
+    };
+    var openRoofPrefix = new HarmonyMethod(
+      patch, nameof(PrefixRoomOpenRoofCountStopAt)) {
+      priority = Priority.First
+    };
+    var exposedPrefix = new HarmonyMethod(
+      patch, nameof(PrefixRoomExposedCountStopAt)) {
       priority = Priority.First
     };
     var thingPostfix = new HarmonyMethod(
@@ -648,8 +623,55 @@ internal static partial class ParallelHazardGuards {
         continue;
       }
 
+      if (_roomExtraFastPathsBound &&
+          !HarmonyPatchHelper.HasForeignPatches(m)) {
+        if (m.Name == "get_Regions") {
+          harmony.Patch(m, prefix: regionsPrefix);
+          count++;
+          continue;
+        }
+        if (m.Name == "get_ContainedAndAdjacentThings") {
+          harmony.Patch(m, prefix: containedPrefix);
+          count++;
+          continue;
+        }
+        if (m.Name == "get_BorderCellsCached") {
+          harmony.Patch(
+            m,
+            prefix: borderPrefix,
+            postfix: borderPostfix,
+            finalizer: borderExitFinalizer);
+          count++;
+          continue;
+        }
+        if (m.Name == "get_Vacuum") {
+          harmony.Patch(m, prefix: vacuumPrefix, finalizer: writeFinalizer);
+          count++;
+          continue;
+        }
+        if (m.Name == "OpenRoofCountStopAt") {
+          harmony.Patch(m, prefix: openRoofPrefix, finalizer: writeFinalizer);
+          count++;
+          continue;
+        }
+        if (m.Name == "ExposedCountStopAt") {
+          harmony.Patch(m, prefix: exposedPrefix, finalizer: writeFinalizer);
+          count++;
+          continue;
+        }
+      }
+
       if (RoomStatsWriteMethods.Contains(m.Name)) {
-        harmony.Patch(m, prefix: writePrefix, finalizer: writeFinalizer);
+        bool invalidatesBorder =
+          m.Name == "AddDistrict" ||
+          m.Name == "RemoveDistrict" ||
+          m.Name == "Notify_RoomShapeChanged";
+        harmony.Patch(
+          m,
+          prefix: invalidatesBorder ? borderWritePrefix : writePrefix,
+          finalizer: invalidatesBorder
+            ? borderWriteFinalizer
+            : writeFinalizer);
         count++;
         continue;
       }
@@ -663,6 +685,17 @@ internal static partial class ParallelHazardGuards {
         m, prefix: simPrefix, postfix: postfix, finalizer: simFinalizer);
       count++;
     }
+
+    // Write-fence District.regions mutations so lock-free/read-locked
+    // Room.get_Regions snapshots cannot observe concurrent Add/Remove.
+    count += PatchMethodsWrappedGuard(
+      harmony,
+      typeof(District),
+      nameof(EnterSimAndRoomStatsWrite),
+      nameof(ExitRoomStatsWrite),
+      nameof(District.AddRegion),
+      nameof(District.RemoveRegion));
+
     return count;
   }
 

@@ -71,6 +71,8 @@ internal static partial class ParallelHazardGuards {
   private static AccessTools.FieldRef<
     ReservationManager, List<ReservationManager.Reservation>>?
     _reservationsListRef;
+  private static AccessTools.FieldRef<
+    ResourceCounter, Dictionary<ThingDef, int>>? _rcCountedAmountsRef;
 
   private static void ClearConcurrentSnapshotCaches() {
     ListerThingsSnapshots.Clear();
@@ -1192,7 +1194,13 @@ internal static partial class ParallelHazardGuards {
     Type rc = typeof(ResourceCounter);
     int count = 0;
 
-    // Writers (GetCount may insert a missing key into countedAmounts).
+    bool countedBound = AccessTools.Field(rc, "countedAmounts") != null;
+    if (countedBound) {
+      _rcCountedAmountsRef = AccessTools.FieldRefAccess<
+        ResourceCounter, Dictionary<ThingDef, int>>("countedAmounts");
+    }
+
+    // Writers.
     count += PatchWrappedGuardByName(
       harmony, rc, nameof(ResourceCounter.UpdateResourceCounts),
       Type.EmptyTypes,
@@ -1208,23 +1216,49 @@ internal static partial class ParallelHazardGuards {
       nameof(EnterSimAndResourceCounterWrite),
       nameof(ExitSimAndResourceCounterWrite));
     count += PatchWrappedGuardByName(
-      harmony, rc, nameof(ResourceCounter.GetCount),
-      new[] { typeof(ThingDef) },
-      nameof(EnterSimAndResourceCounterWrite),
-      nameof(ExitSimAndResourceCounterWrite));
-    // GetCountIn(ThingCategoryDef) delegates to GetCount(ThingDef), so it
-    // must acquire Level 1 -> Level 2 write rather than Level 2 read to
-    // prevent LockRecursionException and Level 2 -> Level 1 deadlock.
-    count += PatchWrappedGuardByName(
-      harmony, rc, nameof(ResourceCounter.GetCountIn),
-      new[] { typeof(ThingCategoryDef) },
-      nameof(EnterSimAndResourceCounterWrite),
-      nameof(ExitSimAndResourceCounterWrite));
-    count += PatchWrappedGuardByName(
       harmony, rc, nameof(ResourceCounter.ResourceCounterTick),
       Type.EmptyTypes,
       nameof(EnterSimAndResourceCounterWrite),
       nameof(ExitSimAndResourceCounterWrite));
+
+    // GetCount(ThingDef): lock-free for Uncounted defs, Level 2 read-lock
+    // fast path on dictionary hit, and Level 1 -> Level 2 write escalation
+    // only on a missing key (which logs an error and inserts 0).
+    MethodInfo? getCount = AccessTools.Method(
+      rc, nameof(ResourceCounter.GetCount), new[] { typeof(ThingDef) });
+    bool getCountFast = getCount != null &&
+      countedBound &&
+      !HarmonyPatchHelper.HasForeignPatches(getCount);
+    if (getCountFast) {
+      count += PatchWrappedGuardByName(
+        harmony, rc, nameof(ResourceCounter.GetCount),
+        new[] { typeof(ThingDef) },
+        nameof(PrefixResourceCounterGetCount),
+        nameof(ExitSimAndResourceCounterWrite));
+    } else {
+      count += PatchWrappedGuardByName(
+        harmony, rc, nameof(ResourceCounter.GetCount),
+        new[] { typeof(ThingDef) },
+        nameof(EnterSimAndResourceCounterWrite),
+        nameof(ExitSimAndResourceCounterWrite));
+    }
+
+    // GetCountIn(ThingCategoryDef) only iterates immutable Def trees and
+    // delegates to GetCount(ThingDef), so unwrap its outer write lock when
+    // GetCount uses the read-lock fast path and no foreign patches exist.
+    MethodInfo? getCountInCat = AccessTools.Method(
+      rc,
+      nameof(ResourceCounter.GetCountIn),
+      new[] { typeof(ThingCategoryDef) });
+    if (getCountInCat != null &&
+        (!getCountFast ||
+         HarmonyPatchHelper.HasForeignPatches(getCountInCat))) {
+      count += PatchWrappedGuardByName(
+        harmony, rc, nameof(ResourceCounter.GetCountIn),
+        new[] { typeof(ThingCategoryDef) },
+        nameof(EnterSimAndResourceCounterWrite),
+        nameof(ExitSimAndResourceCounterWrite));
+    }
 
     // Pure dictionary readers (fall back to SimulationLock when patched by
     // foreign storage mods such as ArchoStorage).
@@ -1260,6 +1294,40 @@ internal static partial class ParallelHazardGuards {
       foreign
         ? nameof(ExitSimulationLock)
         : nameof(ExitResourceCounterRead));
+  }
+
+  private static bool PrefixResourceCounterGetCount(
+    ResourceCounter __instance,
+    ThingDef rDef,
+    ref int __result,
+    out bool __state) {
+    if (!ParallelTickContext.IsWorkerThread || __instance == null) {
+      __state = false;
+      return true;
+    }
+    if (rDef == null ||
+        rDef.resourceReadoutPriority == ResourceCountPriority.Uncounted) {
+      __result = 0;
+      __state = false;
+      return false;
+    }
+
+    ResourceCounterLock.EnterReadLock();
+    try {
+      Dictionary<ThingDef, int> amounts = _rcCountedAmountsRef!(__instance);
+      if (amounts != null && amounts.TryGetValue(rDef, out int value)) {
+        __result = value;
+        __state = false;
+        return false;
+      }
+    } finally {
+      ResourceCounterLock.ExitReadLock();
+    }
+
+    // Missing key: escalate to Level 1 -> Level 2 write to match vanilla
+    // error logging and zero insertion.
+    EnterLevel1AndWrite(ResourceCounterLock, out __state);
+    return true;
   }
 
   private static void EnterSimAndResourceCounterWrite(out bool __state) =>

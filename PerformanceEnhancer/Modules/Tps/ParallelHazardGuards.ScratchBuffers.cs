@@ -93,6 +93,20 @@ internal static partial class ParallelHazardGuards {
   private static List<string>? _vanillaGrsReplaceArgs;
   private static List<string>? _vanillaGrsFunctionArgs;
   private static List<string>? _vanillaGenConstructTmpIdeoNames;
+  private static List<Thing>? _vanillaGenPlaceThingList;
+  private static Dictionary<IntVec3, float>? _vanillaCellFinderTmpDistances;
+  private static Dictionary<IntVec3, IntVec3>? _vanillaCellFinderTmpParents;
+  private static Dictionary<IntVec3, float>? _vanillaDijkstraDistances;
+  private static FastPriorityQueue<KeyValuePair<IntVec3, float>>?
+    _vanillaDijkstraQueue;
+  private static IComparer<KeyValuePair<IntVec3, float>>?
+    _dijkstraQueueComparer;
+  private static List<IntVec3>? _vanillaDijkstraSingleNodeList;
+  private static List<KeyValuePair<IntVec3, float>>?
+    _vanillaDijkstraTmpResult;
+  private static bool _genPlaceThingListIsolated;
+  private static bool _cellFinderStandCellScratchIsolated;
+  private static bool _dijkstraIntVec3ScratchIsolated;
   private static FieldInfo? _grsFormatterWorkingField;
   private static AccessTools.FieldRef<bool>? _grsFormatterWorkingRef;
   private static FieldInfo? _grsSymbolParserWorkingField;
@@ -241,6 +255,22 @@ internal static partial class ParallelHazardGuards {
   private static List<string>? _workerGrsFunctionArgs;
   [ThreadStatic]
   private static List<string>? _workerGenConstructTmpIdeoNames;
+  [ThreadStatic]
+  private static List<Thing>? _workerGenPlaceThingList;
+  [ThreadStatic]
+  private static Dictionary<IntVec3, float>? _workerCellFinderTmpDistances;
+  [ThreadStatic]
+  private static Dictionary<IntVec3, IntVec3>? _workerCellFinderTmpParents;
+  [ThreadStatic]
+  private static Dictionary<IntVec3, float>? _workerDijkstraDistances;
+  [ThreadStatic]
+  private static FastPriorityQueue<KeyValuePair<IntVec3, float>>?
+    _workerDijkstraQueue;
+  [ThreadStatic]
+  private static List<IntVec3>? _workerDijkstraSingleNodeList;
+  [ThreadStatic]
+  private static List<KeyValuePair<IntVec3, float>>?
+    _workerDijkstraTmpResult;
   [ThreadStatic]
   private static bool _workerGrsFormatterWorking;
   [ThreadStatic]
@@ -517,6 +547,48 @@ internal static partial class ParallelHazardGuards {
       ref _vanillaGenConstructTmpIdeoNames,
       nameof(GetGenConstructTmpIdeoNames), builder);
 
+    Type genPlace = typeof(GenPlace);
+    TryBindScratch<List<Thing>>(
+      genPlace, "thingList",
+      ref _vanillaGenPlaceThingList,
+      nameof(GetGenPlaceThingList), builder);
+
+    Type cellFinder = typeof(CellFinder);
+    TryBindScratch<Dictionary<IntVec3, float>>(
+      cellFinder, "tmpDistances",
+      ref _vanillaCellFinderTmpDistances,
+      nameof(GetCellFinderTmpDistances), builder);
+    TryBindScratch<Dictionary<IntVec3, IntVec3>>(
+      cellFinder, "tmpParents",
+      ref _vanillaCellFinderTmpParents,
+      nameof(GetCellFinderTmpParents), builder);
+
+    // IntVec3 is a value type, so Dijkstra<IntVec3> has its own closed
+    // static fields and JIT body (no __Canon sharing across other T).
+    Type dijkstra = typeof(Dijkstra<IntVec3>);
+    TryBindScratch<Dictionary<IntVec3, float>>(
+      dijkstra, "distances",
+      ref _vanillaDijkstraDistances,
+      nameof(GetDijkstraDistances), builder);
+    TryBindScratch<FastPriorityQueue<KeyValuePair<IntVec3, float>>>(
+      dijkstra, "queue",
+      ref _vanillaDijkstraQueue,
+      nameof(GetDijkstraQueue), builder);
+    if (_vanillaDijkstraQueue != null) {
+      FieldInfo? comparerField = AccessTools.Field(
+        typeof(FastPriorityQueue<KeyValuePair<IntVec3, float>>), "comparer");
+      _dijkstraQueueComparer = comparerField?.GetValue(_vanillaDijkstraQueue)
+        as IComparer<KeyValuePair<IntVec3, float>>;
+    }
+    TryBindScratch<List<IntVec3>>(
+      dijkstra, "singleNodeList",
+      ref _vanillaDijkstraSingleNodeList,
+      nameof(GetDijkstraSingleNodeList), builder);
+    TryBindScratch<List<KeyValuePair<IntVec3, float>>>(
+      dijkstra, "tmpResult",
+      ref _vanillaDijkstraTmpResult,
+      nameof(GetDijkstraTmpResult), builder);
+
     Volatile.Write(ref _scratchFieldMap, builder.ToFrozenDictionary());
 
     Type patch = typeof(ParallelHazardGuards);
@@ -631,6 +703,87 @@ internal static partial class ParallelHazardGuards {
     count += PatchAllScratchOverloads(
       harmony, genConstruct, nameof(GenConstruct.CanConstruct));
 
+    // GenPlace.PlaceSpotQualityAt, CellFinder.TryFindBestPawnStandCell, and
+    // Dijkstra<IntVec3>.Run/HandleNeighbor static scratch isolation so
+    // concurrent spot scoring and stand-cell searches run lock-free.
+    _genPlaceThingListIsolated = false;
+    _dijkstraIntVec3ScratchIsolated = false;
+    _cellFinderStandCellScratchIsolated = false;
+
+    if (_vanillaGenPlaceThingList != null) {
+      MethodInfo? placeQuality = AccessTools.Method(
+        genPlace,
+        "PlaceSpotQualityAt",
+        new[] {
+          typeof(IntVec3),
+          typeof(Rot4),
+          typeof(Map),
+          typeof(Thing),
+          typeof(IntVec3),
+          typeof(bool),
+          typeof(Predicate<IntVec3>)
+        });
+      if (placeQuality != null &&
+          !HarmonyPatchHelper.HasForeignPatches(placeQuality)) {
+        harmony.Patch(
+          placeQuality,
+          transpiler: new HarmonyMethod(
+            patch, nameof(TranspileStaticScratchFields)));
+        _genPlaceThingListIsolated = true;
+        count++;
+      }
+    }
+
+    if (_vanillaDijkstraDistances != null &&
+        _vanillaDijkstraQueue != null &&
+        _dijkstraQueueComparer != null &&
+        _vanillaDijkstraSingleNodeList != null &&
+        _vanillaDijkstraTmpResult != null) {
+      MethodInfo? handleNeighbor = AccessTools.Method(
+        dijkstra, "HandleNeighbor");
+      bool anyForeign = handleNeighbor == null ||
+        HarmonyPatchHelper.HasForeignPatches(handleNeighbor);
+      int runCount = 0;
+      foreach (MethodInfo m in AccessTools.GetDeclaredMethods(dijkstra)) {
+        if (m.Name == "Run") {
+          runCount++;
+          if (HarmonyPatchHelper.HasForeignPatches(m)) {
+            anyForeign = true;
+            break;
+          }
+        }
+      }
+      if (!anyForeign && runCount > 0) {
+        count += PatchAllScratchOverloads(harmony, dijkstra, "Run");
+        harmony.Patch(
+          handleNeighbor!,
+          transpiler: new HarmonyMethod(
+            patch, nameof(TranspileStaticScratchFields)));
+        count++;
+        _dijkstraIntVec3ScratchIsolated = true;
+      }
+    }
+
+    if (_dijkstraIntVec3ScratchIsolated &&
+        _vanillaCellFinderTmpDistances != null &&
+        _vanillaCellFinderTmpParents != null) {
+      MethodInfo? standCell = AccessTools.Method(
+        cellFinder,
+        nameof(CellFinder.TryFindBestPawnStandCell),
+        new[] {
+          typeof(Pawn), typeof(IntVec3).MakeByRefType(), typeof(bool)
+        });
+      if (standCell != null &&
+          !HarmonyPatchHelper.HasForeignPatches(standCell)) {
+        harmony.Patch(
+          standCell,
+          transpiler: new HarmonyMethod(
+            patch, nameof(TranspileStaticScratchFields)));
+        _cellFinderStandCellScratchIsolated = true;
+        count++;
+      }
+    }
+
     // Instance scratch fields shared across pawns on a map or ideo
     count += PatchInstanceScratchBuffers(harmony);
 
@@ -735,6 +888,13 @@ internal static partial class ParallelHazardGuards {
     ClearList(_workerGrsReplaceArgs);
     ClearList(_workerGrsFunctionArgs);
     ClearList(_workerGenConstructTmpIdeoNames);
+    ClearList(_workerGenPlaceThingList);
+    ClearDictionary(_workerCellFinderTmpDistances);
+    ClearDictionary(_workerCellFinderTmpParents);
+    ClearDictionary(_workerDijkstraDistances);
+    _workerDijkstraQueue?.Clear();
+    ClearList(_workerDijkstraSingleNodeList);
+    ClearList(_workerDijkstraTmpResult);
     _workerGrsFormatterWorking = false;
     _workerGrsSymbolParserWorking = false;
     _workerWantedPlantDef = null;
@@ -761,6 +921,14 @@ internal static partial class ParallelHazardGuards {
   private static void ClearStack<T>(Stack<T>? stack) {
     if (stack != null && stack.Count > 0) {
       stack.Clear();
+    }
+  }
+
+  private static void ClearDictionary<TKey, TValue>(
+    Dictionary<TKey, TValue>? dict)
+    where TKey : notnull {
+    if (dict != null && dict.Count > 0) {
+      dict.Clear();
     }
   }
 
@@ -1303,6 +1471,45 @@ internal static partial class ParallelHazardGuards {
     ParallelTickContext.IsWorkerThread
       ? (_workerGenConstructTmpIdeoNames ??= new List<string>())
       : _vanillaGenConstructTmpIdeoNames!;
+
+  private static List<Thing> GetGenPlaceThingList() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerGenPlaceThingList ??= new List<Thing>())
+      : _vanillaGenPlaceThingList!;
+
+  private static Dictionary<IntVec3, float> GetCellFinderTmpDistances() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerCellFinderTmpDistances ??= new Dictionary<IntVec3, float>())
+      : _vanillaCellFinderTmpDistances!;
+
+  private static Dictionary<IntVec3, IntVec3> GetCellFinderTmpParents() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerCellFinderTmpParents ??= new Dictionary<IntVec3, IntVec3>())
+      : _vanillaCellFinderTmpParents!;
+
+  private static Dictionary<IntVec3, float> GetDijkstraDistances() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerDijkstraDistances ??= new Dictionary<IntVec3, float>())
+      : _vanillaDijkstraDistances!;
+
+  private static FastPriorityQueue<KeyValuePair<IntVec3, float>>
+    GetDijkstraQueue() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerDijkstraQueue ??=
+        new FastPriorityQueue<KeyValuePair<IntVec3, float>>(
+          _dijkstraQueueComparer!))
+      : _vanillaDijkstraQueue!;
+
+  private static List<IntVec3> GetDijkstraSingleNodeList() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerDijkstraSingleNodeList ??= new List<IntVec3>(1))
+      : _vanillaDijkstraSingleNodeList!;
+
+  private static List<KeyValuePair<IntVec3, float>> GetDijkstraTmpResult() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerDijkstraTmpResult ??=
+        new List<KeyValuePair<IntVec3, float>>())
+      : _vanillaDijkstraTmpResult!;
 
   private readonly record struct ScratchListFrame(
     bool Active,

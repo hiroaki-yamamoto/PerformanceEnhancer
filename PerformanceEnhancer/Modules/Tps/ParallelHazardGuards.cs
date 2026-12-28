@@ -52,13 +52,18 @@ internal static partial class ParallelHazardGuards {
   //        Level 3 PhysicalReservationLock reads). Unspawned / world-level
   //        queries remain on Level 1.
   //      - Pure-leaf Level 2 locks: TaleManagerLock (RW), HiddenItemsLock
-  //        (RW), RealtimeMoteLock.
+  //        (RW), EntityCodexLock (RW; sibling of HiddenItemsLock, never
+  //        nested with it), RealtimeMoteLock.
   //
   //   Level 3: Pure leaf locks (never acquire Level 1, Level 2, or another
   //      Level 3 lock; writers that may trigger Level 1 callbacks acquire
   //      Level 1 before Level 3 write):
   //      - ThingGridLock (RW), ListerThingsLock (RW),
   //        PhysicalReservationLock (RW), AttackReservationLock (RW),
+  //        AttackTargetsLock (RW; readers use lock-free snapshot hit path),
+  //        DesignationLock (RW; AllDesignationsAt reads ThingGrid first),
+  //        PawnDestReservationLock (RW; non-mutating TryGetValue readers),
+  //        EnrouteLock (RW),
   //        JobPoolLock, PawnPathPoolLock, PathFinder QueueLock/PoolLock/
   //        DeltaLock, RegionTopologyLock (RW), ReachabilityCacheLock (RW),
   //        TickListLock, MapDrawerLock, BattleLogLock, LoopGuardReportedLock,
@@ -141,6 +146,7 @@ internal static partial class ParallelHazardGuards {
     PendingAbilitySymbols.Clear();
     PendingInteractionSymbols.Clear();
     ClearConcurrentSnapshotCaches();
+    ClearSearchAndCombatCaches();
     ClearMapPawnsCaches();
     ClearWorkSettingsCaches();
     ClearDoBillCaches();
@@ -156,6 +162,7 @@ internal static partial class ParallelHazardGuards {
   /// </summary>
   public static void ClearWorkerBuffers() {
     ClearWorkerScratchBuffers();
+    ClearWorkerSearchAndCombatBuffers();
     ClearWorkerWorkSettingsBuffers();
     ClearWorkerDoBillBuffers();
     ClearWorkerPeekCells();
