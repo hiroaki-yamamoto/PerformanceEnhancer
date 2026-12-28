@@ -166,6 +166,7 @@ internal static partial class ParallelHazardGuards {
     ClearJobSearchCaches();
     ClearThoughtCaches();
     ClearMechanitorAndBuildingCaches();
+    ClearJobTickGates();
   }
 
   /// <summary>

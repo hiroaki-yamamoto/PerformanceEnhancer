@@ -59,6 +59,51 @@ internal static partial class ParallelHazardGuards {
   private static List<IntVec3>? _workerTmpPeekCells;
 
   private static Func<object, Toil?>? _getPlaceHauledToil;
+  private static Func<object, Toil?>? _getPlacedThingsToil;
+  private static Func<object, TargetIndex>? _getPlacedThingsContainerIndex;
+
+  private readonly struct JobDriverTickState {
+    public readonly JobTickGate? Gate;
+    public readonly int ThreadId;
+
+    public JobDriverTickState(JobTickGate? gate, int threadId) {
+      Gate = gate;
+      ThreadId = threadId;
+    }
+  }
+
+  private readonly struct JobMutationState {
+    public readonly JobTickGate? Gate;
+    public readonly bool SimLockAcquired;
+    public readonly bool MutationAcquired;
+
+    public JobMutationState(
+      JobTickGate? gate,
+      bool simLockAcquired,
+      bool mutationAcquired) {
+      Gate = gate;
+      SimLockAcquired = simLockAcquired;
+      MutationAcquired = mutationAcquired;
+    }
+  }
+
+  private static readonly ConditionalWeakTable<Pawn_JobTracker, JobTickGate>
+    JobTickGates = new();
+  private static readonly Action<Action> EnqueueJobGateFallback =
+    static action => ParallelPawnTickModule.CommitQueue.Enqueue(action);
+  private static readonly Action<Exception> LogDeferredJobGateError =
+    static ex => {
+      ParallelTickContext.RecordError();
+      ParallelPawnTickModule.CommitQueue.Enqueue(() => Log.Error(
+        $"[PerformanceEnhancer] Deferred job mutation error: {ex}"));
+    };
+
+  [ThreadStatic]
+  private static int _pawnTeardownDepth;
+
+  private static void ClearJobTickGates() {
+    JobTickGates.Clear();
+  }
 
   private static void ClearWorkerPeekCells() {
     List<IntVec3>? peek = _workerTmpPeekCells;
@@ -283,16 +328,48 @@ internal static partial class ParallelHazardGuards {
   private static int PatchJobAndResourceSafety(Harmony harmony) {
     int count = 0;
 
-    // Job commits, transitions, and cleanup run under SimulationLock.
+    // Job commits, transitions, and cleanup run under SimulationLock and
+    // update each tracker's JobTickGate mutation flag. Cross-pawn
+    // EndCurrentJob requests (outside Kill/DeSpawn/Destroy teardown) defer
+    // via JobTickGate until the owning worker finishes DriverTick.
     // Optimistic search phases for TryFindAndStartJob / CheckForJobOverride
     // are wired in ParallelHazardGuards.JobSearch.cs.
     Type jobTracker = typeof(Pawn_JobTracker);
-    count += PatchAllWrappedSimulationLock(
-      harmony, jobTracker, nameof(Pawn_JobTracker.StartJob));
-    count += PatchAllWrappedSimulationLock(
-      harmony, jobTracker, nameof(Pawn_JobTracker.EndCurrentJob));
-    count += PatchAllWrappedSimulationLock(
-      harmony, jobTracker, "CleanupCurrentJob");
+    if (_jobPawnRef == null && AccessTools.Field(jobTracker, "pawn") != null) {
+      _jobPawnRef =
+        AccessTools.FieldRefAccess<Pawn_JobTracker, Pawn>("pawn");
+    }
+    count += PatchMethodsWrappedGuard(
+      harmony,
+      jobTracker,
+      nameof(EnterJobTrackerMutation),
+      nameof(ExitJobTrackerMutation),
+      nameof(Pawn_JobTracker.StartJob),
+      "CleanupCurrentJob");
+    MethodInfo? endCurrentJob = AccessTools.Method(
+      jobTracker,
+      nameof(Pawn_JobTracker.EndCurrentJob),
+      new[] { typeof(JobCondition), typeof(bool), typeof(bool) });
+    if (endCurrentJob != null) {
+      harmony.Patch(
+        endCurrentJob,
+        prefix: new HarmonyMethod(
+          typeof(ParallelHazardGuards), nameof(PrefixEndCurrentJob)) {
+          priority = Priority.First
+        },
+        finalizer: new HarmonyMethod(
+          typeof(ParallelHazardGuards), nameof(ExitJobTrackerMutation)) {
+          priority = Priority.Last
+        });
+      count++;
+    } else {
+      count += PatchAllWrappedGuard(
+        harmony,
+        jobTracker,
+        nameof(Pawn_JobTracker.EndCurrentJob),
+        nameof(EnterJobTrackerMutation),
+        nameof(ExitJobTrackerMutation));
+    }
 
     // Pawn_WorkSettings: lock-free GetPriority and ordered WorkGiver
     // snapshots; falls back to SimulationLock when foreign patches (such as
@@ -330,10 +407,11 @@ internal static partial class ParallelHazardGuards {
       harmony, typeof(UniqueIDsManager), "GetNextID",
       nameof(EnterJobPoolLock), nameof(ExitJobPoolLock));
 
-    // JobDriver / JobUtility: keep DriverTick and DriverTickInterval
-    // lock-free for full multi-core parallelism while preventing cross-pawn
-    // StartJob/EndCurrentJob/CleanupCurrentJob races from causing NREs on
-    // CurToil, startingJob, job.mote, cleared toils, or reused Toil objects.
+    // JobDriver / JobUtility / ToilFailConditions: keep DriverTick,
+    // DriverTickInterval, and TryActuallyStartNextToil lock-free across pawns
+    // using per-tracker JobTickGate ownership while guarding against
+    // concurrent teardown/job transitions on CurToil, startingJob, job.mote,
+    // placedThings, cleared toils, or reused Toil objects.
     Type jobDriverType = typeof(JobDriver);
     count += HarmonyPatchHelper.PatchOptional(
       harmony, jobDriverType, nameof(JobDriver.ClearToils), Type.EmptyTypes,
@@ -345,14 +423,26 @@ internal static partial class ParallelHazardGuards {
       typeof(ParallelHazardGuards),
       prefix: nameof(PrefixJobDriverSkipIfStale),
       transpiler: nameof(TranspileJobDriverDriverTick),
-      prefixPriority: Priority.First);
+      finalizer: nameof(FinalizerJobDriverTick),
+      prefixPriority: Priority.First,
+      finalizerPriority: Priority.Last);
     count += HarmonyPatchHelper.PatchOptional(
       harmony, jobDriverType, nameof(JobDriver.DriverTickInterval),
       new[] { typeof(int) },
       typeof(ParallelHazardGuards),
       prefix: nameof(PrefixJobDriverSkipIfStale),
       transpiler: nameof(TranspileJobDriverDriverTickInterval),
+      finalizer: nameof(FinalizerJobDriverTick),
+      prefixPriority: Priority.First,
+      finalizerPriority: Priority.Last);
+    count += HarmonyPatchHelper.PatchOptional(
+      harmony, jobDriverType, "TryActuallyStartNextToil",
+      Type.EmptyTypes,
+      typeof(ParallelHazardGuards),
+      prefix: nameof(PrefixJobDriverTryActuallyStartNextToil),
+      transpiler: nameof(TranspileJobDriverTryActuallyStartNextToil),
       prefixPriority: Priority.First);
+    count += PatchToilFailConditionsPlacedThingsSafety(harmony);
     count += PatchAllWrappedSimulationLock(
       harmony, typeof(JobUtility), nameof(JobUtility.TryStartErrorRecoverJob));
 
@@ -407,16 +497,21 @@ internal static partial class ParallelHazardGuards {
     // PawnComponentsUtility.RemoveComponentsOnDespawned/OnKilled outside
     // Thing's base methods; serialize them so PatherTick and other Level 1
     // callers never observe mid-teardown null components (e.g. pawn.stances).
+    // Mark Pawn.DeSpawn/Destroy/Kill as teardown so CleanupCurrentJob and
+    // EndCurrentJob never defer during component removal.
     Type pawnType = typeof(Pawn);
-    count += PatchWrappedSimulationLock(
+    count += PatchWrappedGuardByName(
       harmony, pawnType, nameof(Pawn.DeSpawn),
-      new[] { typeof(DestroyMode) });
-    count += PatchWrappedSimulationLock(
+      new[] { typeof(DestroyMode) },
+      nameof(EnterPawnTeardown), nameof(ExitPawnTeardown));
+    count += PatchWrappedGuardByName(
       harmony, pawnType, nameof(Pawn.Destroy),
-      new[] { typeof(DestroyMode) });
-    count += PatchWrappedSimulationLock(
+      new[] { typeof(DestroyMode) },
+      nameof(EnterPawnTeardown), nameof(ExitPawnTeardown));
+    count += PatchWrappedGuardByName(
       harmony, pawnType, nameof(Pawn.Kill),
-      new[] { typeof(DamageInfo?), typeof(Hediff) });
+      new[] { typeof(DamageInfo?), typeof(Hediff) },
+      nameof(EnterPawnTeardown), nameof(ExitPawnTeardown));
     count += PatchWrappedSimulationLock(
       harmony, thingType, nameof(Thing.SplitOff),
       new[] { typeof(int) });
@@ -1018,11 +1113,546 @@ internal static partial class ParallelHazardGuards {
     return false;
   }
 
-  private static bool PrefixJobDriverSkipIfStale(JobDriver __instance) {
+  private static void EnterPawnTeardown(out bool __state) {
+    if (!ParallelTickContext.IsWorkerThread) {
+      __state = false;
+      return;
+    }
+    SimulationLock.Enter();
+    _pawnTeardownDepth++;
+    __state = true;
+  }
+
+  private static void ExitPawnTeardown(bool __state) {
+    if (!__state) {
+      return;
+    }
+    if (_pawnTeardownDepth > 0) {
+      _pawnTeardownDepth--;
+    }
+    SimulationLock.Exit();
+  }
+
+  private static void EnterJobTrackerMutation(
+    Pawn_JobTracker? __instance,
+    out JobMutationState __state) {
+    if (!ParallelTickContext.IsWorkerThread) {
+      __state = default;
+      return;
+    }
+    SimulationLock.Enter();
+    if (__instance == null) {
+      __state = new JobMutationState(
+        null, simLockAcquired: true, mutationAcquired: false);
+      return;
+    }
+    JobTickGate gate = JobTickGates.GetOrCreateValue(__instance);
+    gate.EnterMutation(Environment.CurrentManagedThreadId);
+    __state = new JobMutationState(
+      gate, simLockAcquired: true, mutationAcquired: true);
+  }
+
+  private static bool PrefixEndCurrentJob(
+    Pawn_JobTracker? __instance,
+    JobCondition __0,
+    bool __1,
+    bool __2,
+    out JobMutationState __state) {
+    if (!ParallelTickContext.IsWorkerThread) {
+      __state = default;
+      return true;
+    }
+
+    SimulationLock.Enter();
+    if (__instance == null) {
+      __state = new JobMutationState(
+        null, simLockAcquired: true, mutationAcquired: false);
+      return true;
+    }
+
+    JobTickGate gate = JobTickGates.GetOrCreateValue(__instance);
+    int tid = Environment.CurrentManagedThreadId;
+
+    // Never defer during Kill/DeSpawn/Destroy teardown so component removal
+    // stays atomic with job cleanup.
+    if (_pawnTeardownDepth == 0) {
+      Job? expectedJob = __instance.curJob;
+      if (expectedJob != null &&
+          gate.TryDeferIfTickingOnOtherThread(
+            tid,
+            () => {
+              Pawn? pawn = _jobPawnRef != null ? _jobPawnRef(__instance) : null;
+              if (__instance.curJob == expectedJob &&
+                  (pawn == null || !pawn.Destroyed)) {
+                __instance.EndCurrentJob(__0, __1, __2);
+              }
+            },
+            EnqueueJobGateFallback)) {
+        __state = new JobMutationState(
+          gate, simLockAcquired: true, mutationAcquired: false);
+        return false;
+      }
+    }
+
+    gate.EnterMutation(tid);
+    __state = new JobMutationState(
+      gate, simLockAcquired: true, mutationAcquired: true);
+    return true;
+  }
+
+  private static void ExitJobTrackerMutation(JobMutationState __state) {
+    if (!__state.SimLockAcquired) {
+      return;
+    }
+    try {
+      if (__state.MutationAcquired) {
+        __state.Gate?.ExitMutation();
+      }
+    } finally {
+      SimulationLock.Exit();
+    }
+  }
+
+  private static bool PrefixJobDriverSkipIfStale(
+    JobDriver? __instance,
+    out JobDriverTickState __state) {
+    if (!ParallelTickContext.IsWorkerThread || __instance == null) {
+      __state = default;
+      return true;
+    }
+    if (GetMatchingActiveJob(__instance) == null) {
+      __state = default;
+      return false;
+    }
+    Pawn_JobTracker? jobs = __instance.pawn?.jobs;
+    if (jobs == null) {
+      __state = default;
+      return true;
+    }
+
+    int tid = Environment.CurrentManagedThreadId;
+    JobTickGate gate = JobTickGates.GetOrCreateValue(jobs);
+    if (!gate.TryEnterTick(tid)) {
+      __state = default;
+      return false;
+    }
+    // Re-validate after acquiring tick ownership to close the entry TOCTOU.
+    if (GetMatchingActiveJob(__instance) == null) {
+      gate.ExitTick(tid, EnqueueJobGateFallback, LogDeferredJobGateError);
+      __state = default;
+      return false;
+    }
+    __state = new JobDriverTickState(gate, tid);
+    return true;
+  }
+
+  private static void FinalizerJobDriverTick(JobDriverTickState __state) {
+    __state.Gate?.ExitTick(
+      __state.ThreadId, EnqueueJobGateFallback, LogDeferredJobGateError);
+  }
+
+  private static bool PrefixJobDriverTryActuallyStartNextToil(
+    JobDriver? __instance) {
     if (!ParallelTickContext.IsWorkerThread || __instance == null) {
       return true;
     }
+    if (__instance.ended || __instance.pawn?.stances == null) {
+      return false;
+    }
     return GetMatchingActiveJob(__instance) != null;
+  }
+
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  private static void CleanupToilSafe(Toil? toil, JobDriver driver) {
+    toil?.Cleanup(driver.CurToilIndex, driver);
+  }
+
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  private static bool TrySetTicksLeftFromToil(Toil? toil, JobDriver driver) {
+    if (toil == null || driver.ended) {
+      return false;
+    }
+    driver.ticksLeftThisToil = toil.defaultDuration;
+    return true;
+  }
+
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  private static bool IsPawnInBusyStance(Pawn? pawn) =>
+    pawn?.stances?.curStance?.StanceBusy ?? false;
+
+  private static IEnumerable<CodeInstruction>
+    TranspileJobDriverTryActuallyStartNextToil(
+      IEnumerable<CodeInstruction> instructions,
+      ILGenerator il) {
+    List<CodeInstruction> codes = instructions.ToList();
+    if (codes.Count == 0 || codes[^1].opcode != OpCodes.Ret) {
+      return codes;
+    }
+
+    MethodInfo? getCurToil = AccessTools.PropertyGetter(
+      typeof(JobDriver), "CurToil");
+    MethodInfo? toilCleanup = AccessTools.Method(
+      typeof(Toil), nameof(Toil.Cleanup),
+      new[] { typeof(int), typeof(JobDriver) });
+    FieldInfo? curToilIndexField = AccessTools.Field(
+      typeof(JobDriver), "curToilIndex");
+    FieldInfo? defaultDurationField = AccessTools.Field(
+      typeof(Toil), nameof(Toil.defaultDuration));
+    FieldInfo? ticksLeftField = AccessTools.Field(
+      typeof(JobDriver), nameof(JobDriver.ticksLeftThisToil));
+    FieldInfo? preInitField = AccessTools.Field(
+      typeof(Toil), nameof(Toil.preInitActions));
+    FieldInfo? initActionField = AccessTools.Field(
+      typeof(Toil), nameof(Toil.initAction));
+    FieldInfo? defaultCompleteModeField = AccessTools.Field(
+      typeof(Toil), nameof(Toil.defaultCompleteMode));
+    FieldInfo? pawnField = AccessTools.Field(typeof(JobDriver), "pawn");
+    FieldInfo? stancesField = AccessTools.Field(
+      typeof(Pawn), nameof(Pawn.stances));
+    FieldInfo? curStanceField = AccessTools.Field(
+      typeof(Pawn_StanceTracker), nameof(Pawn_StanceTracker.curStance));
+    MethodInfo? getStanceBusy = AccessTools.PropertyGetter(
+      typeof(Stance), nameof(Stance.StanceBusy));
+    MethodInfo? checkEndOrFail = AccessTools.Method(
+      typeof(JobDriver), "CheckCurrentToilEndOrFail", Type.EmptyTypes);
+
+    if (getCurToil == null ||
+        toilCleanup == null ||
+        curToilIndexField == null ||
+        defaultDurationField == null ||
+        ticksLeftField == null ||
+        preInitField == null ||
+        initActionField == null ||
+        defaultCompleteModeField == null ||
+        pawnField == null ||
+        stancesField == null ||
+        curStanceField == null ||
+        getStanceBusy == null ||
+        checkEndOrFail == null) {
+      return codes;
+    }
+
+    MethodInfo cleanupToilSafe = HarmonyPatchHelper.RequireMethod(
+      typeof(ParallelHazardGuards), nameof(CleanupToilSafe));
+    MethodInfo trySetTicksLeft = HarmonyPatchHelper.RequireMethod(
+      typeof(ParallelHazardGuards), nameof(TrySetTicksLeftFromToil));
+    MethodInfo isBusyStance = HarmonyPatchHelper.RequireMethod(
+      typeof(ParallelHazardGuards), nameof(IsPawnInBusyStance));
+
+    Label retLabel = il.DefineLabel();
+    bool seenCheckEndOrFail = false;
+    bool capturedToilLocal = false;
+    OpCode ldToilLocal = OpCodes.Ldloc_0;
+    object? ldToilOperand = null;
+
+    int cleanupGuards = 0;
+    int busyStanceGuards = 0;
+    int ticksLeftGuards = 0;
+    int initialToilGuards = 0;
+    int cachedToilLoads = 0;
+
+    var output = new List<CodeInstruction>(codes.Count + 16);
+
+    for (int i = 0; i < codes.Count; i++) {
+      CodeInstruction cur = codes[i];
+
+      if (cur.opcode == OpCodes.Call && Equals(cur.operand, checkEndOrFail)) {
+        seenCheckEndOrFail = true;
+        output.Add(cur);
+        continue;
+      }
+
+      // Guard `CurToil.Cleanup(curToilIndex, this)` against concurrent null.
+      if (!seenCheckEndOrFail &&
+          i + 5 < codes.Count &&
+          cur.opcode == OpCodes.Ldarg_0 &&
+          codes[i + 1].opcode == OpCodes.Call &&
+          Equals(codes[i + 1].operand, getCurToil) &&
+          codes[i + 2].opcode == OpCodes.Ldarg_0 &&
+          codes[i + 3].opcode == OpCodes.Ldfld &&
+          Equals(codes[i + 3].operand, curToilIndexField) &&
+          codes[i + 4].opcode == OpCodes.Ldarg_0 &&
+          codes[i + 5].opcode == OpCodes.Callvirt &&
+          Equals(codes[i + 5].operand, toilCleanup) &&
+          HasNoLabelsOrBlocks(codes, i + 1, 5)) {
+        var first = new CodeInstruction(OpCodes.Ldarg_0);
+        first.labels.AddRange(cur.labels);
+        first.blocks.AddRange(cur.blocks);
+        output.Add(first);
+        output.Add(new CodeInstruction(OpCodes.Call, getCurToil));
+        output.Add(new CodeInstruction(OpCodes.Ldarg_0));
+        output.Add(new CodeInstruction(OpCodes.Call, cleanupToilSafe));
+        cleanupGuards++;
+        i += 5;
+        continue;
+      }
+
+      // Guard `pawn.stances.curStance.StanceBusy` against concurrent teardown.
+      if (!seenCheckEndOrFail &&
+          i + 4 < codes.Count &&
+          cur.opcode == OpCodes.Ldarg_0 &&
+          codes[i + 1].opcode == OpCodes.Ldfld &&
+          Equals(codes[i + 1].operand, pawnField) &&
+          codes[i + 2].opcode == OpCodes.Ldfld &&
+          Equals(codes[i + 2].operand, stancesField) &&
+          codes[i + 3].opcode == OpCodes.Ldfld &&
+          Equals(codes[i + 3].operand, curStanceField) &&
+          codes[i + 4].opcode == OpCodes.Callvirt &&
+          Equals(codes[i + 4].operand, getStanceBusy) &&
+          HasNoLabelsOrBlocks(codes, i + 1, 4)) {
+        var first = new CodeInstruction(OpCodes.Ldarg_0);
+        first.labels.AddRange(cur.labels);
+        first.blocks.AddRange(cur.blocks);
+        output.Add(first);
+        output.Add(new CodeInstruction(OpCodes.Ldfld, pawnField));
+        output.Add(new CodeInstruction(OpCodes.Call, isBusyStance));
+        busyStanceGuards++;
+        i += 4;
+        continue;
+      }
+
+      // Guard `ticksLeftThisToil = CurToil.defaultDuration`.
+      if (!seenCheckEndOrFail &&
+          i + 4 < codes.Count &&
+          cur.opcode == OpCodes.Ldarg_0 &&
+          codes[i + 1].opcode == OpCodes.Ldarg_0 &&
+          codes[i + 2].opcode == OpCodes.Call &&
+          Equals(codes[i + 2].operand, getCurToil) &&
+          codes[i + 3].opcode == OpCodes.Ldfld &&
+          Equals(codes[i + 3].operand, defaultDurationField) &&
+          codes[i + 4].opcode == OpCodes.Stfld &&
+          Equals(codes[i + 4].operand, ticksLeftField) &&
+          HasNoLabelsOrBlocks(codes, i + 1, 4)) {
+        var first = new CodeInstruction(OpCodes.Ldarg_0);
+        first.labels.AddRange(cur.labels);
+        first.blocks.AddRange(cur.blocks);
+        output.Add(first);
+        output.Add(new CodeInstruction(OpCodes.Call, getCurToil));
+        output.Add(new CodeInstruction(OpCodes.Ldarg_0));
+        output.Add(new CodeInstruction(OpCodes.Call, trySetTicksLeft));
+        output.Add(new CodeInstruction(OpCodes.Brfalse, retLabel));
+        ticksLeftGuards++;
+        i += 4;
+        continue;
+      }
+
+      // Guard `Toil toil = CurToil;` right after CheckCurrentToilEndOrFail().
+      if (seenCheckEndOrFail &&
+          !capturedToilLocal &&
+          i + 2 < codes.Count &&
+          cur.opcode == OpCodes.Ldarg_0 &&
+          codes[i + 1].opcode == OpCodes.Call &&
+          Equals(codes[i + 1].operand, getCurToil) &&
+          IsStlocOpcode(codes[i + 2].opcode) &&
+          HasNoLabelsOrBlocks(codes, i + 1, 2)) {
+        CodeInstruction st = codes[i + 2];
+        if (!TryMapStlocToLdloc(st, out ldToilLocal, out ldToilOperand)) {
+          return codes;
+        }
+        var first = new CodeInstruction(OpCodes.Ldarg_0);
+        first.labels.AddRange(cur.labels);
+        first.blocks.AddRange(cur.blocks);
+        output.Add(first);
+        output.Add(new CodeInstruction(OpCodes.Call, getCurToil));
+        output.Add(new CodeInstruction(OpCodes.Dup));
+        output.Add(st);
+        output.Add(new CodeInstruction(OpCodes.Brfalse, retLabel));
+        capturedToilLocal = true;
+        initialToilGuards++;
+        i += 2;
+        continue;
+      }
+
+      // Reuse the snapshotted non-null `toil` local for preInitActions,
+      // initAction, and defaultCompleteMode reads so concurrent job endings
+      // cannot make CurToil turn null between checks and field loads.
+      // Try/catch handler boundaries are preserved via labels/blocks.
+      if (capturedToilLocal &&
+          i + 2 < codes.Count &&
+          cur.opcode == OpCodes.Ldarg_0 &&
+          codes[i + 1].opcode == OpCodes.Call &&
+          Equals(codes[i + 1].operand, getCurToil) &&
+          codes[i + 2].opcode == OpCodes.Ldfld &&
+          (Equals(codes[i + 2].operand, preInitField) ||
+           Equals(codes[i + 2].operand, initActionField) ||
+           Equals(codes[i + 2].operand, defaultCompleteModeField)) &&
+          HasNoLabelsOrBlocks(codes, i + 1, 1)) {
+        var loadLocal = ldToilOperand != null
+          ? new CodeInstruction(ldToilLocal, ldToilOperand)
+          : new CodeInstruction(ldToilLocal);
+        loadLocal.labels.AddRange(cur.labels);
+        loadLocal.blocks.AddRange(cur.blocks);
+        output.Add(loadLocal);
+        cachedToilLoads++;
+        i += 1;
+        continue;
+      }
+
+      output.Add(cur);
+    }
+
+    bool valid = cleanupGuards == 1 &&
+      busyStanceGuards == 1 &&
+      ticksLeftGuards == 1 &&
+      initialToilGuards == 1 &&
+      cachedToilLoads >= 6;
+    if (!valid) {
+      Log.Warning(
+        "[PerformanceEnhancer] Skipped JobDriver.TryActuallyStartNextToil " +
+        "transpiler due to unexpected IL pattern " +
+        $"(cleanup={cleanupGuards}, busy={busyStanceGuards}, " +
+        $"ticks={ticksLeftGuards}, init={initialToilGuards}, " +
+        $"cached={cachedToilLoads}).");
+      return codes;
+    }
+
+    output[^1].labels.Add(retLabel);
+    return output;
+  }
+
+  private static bool TryMapStlocToLdloc(
+    CodeInstruction stInstr,
+    out OpCode ldOp,
+    out object? operand) {
+    if (stInstr.opcode == OpCodes.Stloc_0) {
+      ldOp = OpCodes.Ldloc_0;
+      operand = null;
+      return true;
+    }
+    if (stInstr.opcode == OpCodes.Stloc_1) {
+      ldOp = OpCodes.Ldloc_1;
+      operand = null;
+      return true;
+    }
+    if (stInstr.opcode == OpCodes.Stloc_2) {
+      ldOp = OpCodes.Ldloc_2;
+      operand = null;
+      return true;
+    }
+    if (stInstr.opcode == OpCodes.Stloc_3) {
+      ldOp = OpCodes.Ldloc_3;
+      operand = null;
+      return true;
+    }
+    if (stInstr.opcode == OpCodes.Stloc_S) {
+      ldOp = OpCodes.Ldloc_S;
+      operand = stInstr.operand;
+      return true;
+    }
+    if (stInstr.opcode == OpCodes.Stloc) {
+      ldOp = OpCodes.Ldloc;
+      operand = stInstr.operand;
+      return true;
+    }
+    ldOp = OpCodes.Nop;
+    operand = null;
+    return false;
+  }
+
+  private static int PatchToilFailConditionsPlacedThingsSafety(
+    Harmony harmony) {
+    EnsureThingMapIndexRef();
+    Type[] nested = typeof(ToilFailConditions).GetNestedTypes(
+      BindingFlags.NonPublic | BindingFlags.Public);
+    for (int i = 0; i < nested.Length; i++) {
+      Type closureType = nested[i];
+      foreach (MethodInfo m in AccessTools.GetDeclaredMethods(closureType)) {
+        if (m.IsStatic ||
+            m.IsAbstract ||
+            m.IsGenericMethodDefinition ||
+            m.ReturnType != typeof(bool) ||
+            m.GetParameters().Length != 0 ||
+            !m.Name.Contains(
+              "FailOnDespawnedNullOrForbiddenPlacedThings",
+              StringComparison.Ordinal)) {
+          continue;
+        }
+        FieldInfo? toilField = AccessTools.Field(closureType, "toil");
+        FieldInfo? indexField = AccessTools.Field(
+          closureType, "containerIndex");
+        if (toilField == null ||
+            toilField.FieldType != typeof(Toil) ||
+            indexField == null ||
+            indexField.FieldType != typeof(TargetIndex)) {
+          continue;
+        }
+        _getPlacedThingsToil = CompileToilGetter(closureType, toilField);
+        _getPlacedThingsContainerIndex =
+          CreateTypedFieldGetter<TargetIndex>(closureType, indexField);
+        harmony.Patch(
+          m,
+          prefix: new HarmonyMethod(
+            typeof(ParallelHazardGuards),
+            nameof(PrefixFailOnDespawnedNullOrForbiddenPlacedThings)) {
+            priority = Priority.First
+          });
+        return 1;
+      }
+    }
+    return 0;
+  }
+
+  private static bool PrefixFailOnDespawnedNullOrForbiddenPlacedThings(
+    object? __instance,
+    ref bool __result) {
+    if (!ParallelTickContext.IsWorkerThread || __instance == null) {
+      return true;
+    }
+
+    Toil? toil = _getPlacedThingsToil!(__instance);
+    Pawn? actor = toil?.actor;
+    Job? curJob = actor?.jobs?.curJob;
+    List<ThingCountClass>? placedThings = curJob?.placedThings;
+    if (actor == null || curJob == null || placedThings == null) {
+      __result = false;
+      return false;
+    }
+
+    Map? actorMap = GetActorMapSafe(actor);
+    if (actorMap == null) {
+      __result = false;
+      return false;
+    }
+
+    TargetIndex containerIndex = _getPlacedThingsContainerIndex!(__instance);
+    Thing? containerThing = curJob.GetTarget(containerIndex).Thing;
+    ThingOwner? innerOwner = containerThing != null
+      ? ThingOwnerUtility.TryGetInnerInteractableThingOwner(containerThing)
+      : null;
+    bool ignoreForbidden = curJob.ignoreForbidden;
+
+    int count = placedThings.Count;
+    for (int i = 0; i < count; i++) {
+      if (i >= placedThings.Count) {
+        break;
+      }
+      ThingCountClass? tc = placedThings[i];
+      Thing? thing = tc?.thing;
+      if (thing == null ||
+          (!thing.Spawned &&
+           (innerOwner == null || !innerOwner.Contains(thing))) ||
+          thing.MapHeld != actorMap ||
+          (!ignoreForbidden && thing.IsForbidden(actor))) {
+        __result = true;
+        return false;
+      }
+    }
+
+    __result = false;
+    return false;
+  }
+
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  private static Map? GetActorMapSafe(Pawn actor) {
+    if (_thingMapIndexRef == null) {
+      return actor.Map;
+    }
+    sbyte mapIdx = _thingMapIndexRef(actor);
+    if (mapIdx < 0) {
+      return null;
+    }
+    List<Map>? maps = Find.Maps;
+    return maps != null && mapIdx < maps.Count ? maps[mapIdx] : null;
   }
 
   [MethodImpl(MethodImplOptions.AggressiveInlining)]

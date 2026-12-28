@@ -121,6 +121,7 @@ public sealed partial class ParallelPawnTickModule : PatchModuleBase {
     "MechanitorControlGroup",
     "JobDriver",
     "JobUtility",
+    "ToilFailConditions",
     "StunHandler",
     "GrammarResolver",
     "GrammarResolverSimple",
