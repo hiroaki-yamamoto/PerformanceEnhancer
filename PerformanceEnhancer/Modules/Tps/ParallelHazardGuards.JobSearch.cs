@@ -231,6 +231,23 @@ internal static partial class ParallelHazardGuards {
       typeof(WorkGiver_DoBill),
       nameof(WorkGiver_DoBill.JobOnThing));
 
+    // RecipeWorkerCounter.CountProducts / GetCarriedCount inspect carried
+    // items (and OuterrealmStorage prefixes CountProducts). Serialize
+    // CountProducts with First/Last and harden GetCarriedCount against
+    // null/empty MinifiedThing inner containers during concurrent ticks.
+    count += PatchAllWrappedSimulationLock(
+      harmony,
+      typeof(RecipeWorkerCounter),
+      nameof(RecipeWorkerCounter.CountProducts));
+    count += HarmonyPatchHelper.PatchOptional(
+      harmony,
+      typeof(RecipeWorkerCounter),
+      "GetCarriedCount",
+      new[] { typeof(Bill_Production), typeof(ThingDef) },
+      typeof(ParallelHazardGuards),
+      prefix: nameof(PrefixRecipeWorkerGetCarriedCount),
+      prefixPriority: Priority.First);
+
     // Under optimistic parallel JobGiver_Work scanning, another pawn can
     // legitimately reserve a target between HasJobOnX and JobOnX. Silence
     // the false-positive desync Log.ErrorOnce only on worker threads and
@@ -278,6 +295,43 @@ internal static partial class ParallelHazardGuards {
       return;
     }
     Log.ErrorOnce(text, key);
+  }
+
+  private static bool PrefixRecipeWorkerGetCarriedCount(
+    RecipeWorkerCounter __instance,
+    Bill_Production? bill,
+    ThingDef? prodDef,
+    ref int __result) {
+    if (!ParallelTickContext.IsWorkerThread ||
+        __instance == null ||
+        bill?.Map?.mapPawns == null ||
+        prodDef == null) {
+      return true;
+    }
+
+    int total = 0;
+    List<Pawn>? pawns = bill.Map.mapPawns.SpawnedPawnsInFaction(
+      Faction.OfPlayer);
+    if (pawns != null) {
+      for (int i = 0; i < pawns.Count; i++) {
+        Pawn? p = pawns[i];
+        Thing? carried = p?.carryTracker?.CarriedThing;
+        if (carried == null || carried.Destroyed) {
+          continue;
+        }
+        int stackCount = carried.stackCount;
+        Thing? inner = carried.GetInnerIfMinified();
+        if (inner == null) {
+          continue;
+        }
+        if (__instance.CountValidThing(inner, bill, prodDef)) {
+          total += stackCount;
+        }
+      }
+    }
+
+    __result = total;
+    return false;
   }
 
   // ---- Region topology leaf lock & TLS Region.DangerFor ----
