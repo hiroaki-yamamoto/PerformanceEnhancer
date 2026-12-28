@@ -104,6 +104,9 @@ internal static partial class ParallelHazardGuards {
   private static List<IntVec3>? _vanillaDijkstraSingleNodeList;
   private static List<KeyValuePair<IntVec3, float>>?
     _vanillaDijkstraTmpResult;
+  private static List<IntVec3>? _vanillaProjectileCheckedCells;
+  private static HashSet<Room>? _vanillaGenTempBeqRooms;
+  private static List<Room>? _vanillaGenTempNeighRooms;
   private static bool _genPlaceThingListIsolated;
   private static bool _cellFinderStandCellScratchIsolated;
   private static bool _dijkstraIntVec3ScratchIsolated;
@@ -271,6 +274,12 @@ internal static partial class ParallelHazardGuards {
   [ThreadStatic]
   private static List<KeyValuePair<IntVec3, float>>?
     _workerDijkstraTmpResult;
+  [ThreadStatic]
+  private static List<IntVec3>? _workerProjectileCheckedCells;
+  [ThreadStatic]
+  private static HashSet<Room>? _workerGenTempBeqRooms;
+  [ThreadStatic]
+  private static List<Room>? _workerGenTempNeighRooms;
   [ThreadStatic]
   private static bool _workerGrsFormatterWorking;
   [ThreadStatic]
@@ -589,6 +598,22 @@ internal static partial class ParallelHazardGuards {
       ref _vanillaDijkstraTmpResult,
       nameof(GetDijkstraTmpResult), builder);
 
+    Type projectile = typeof(Projectile);
+    TryBindScratch<List<IntVec3>>(
+      projectile, "checkedCells",
+      ref _vanillaProjectileCheckedCells,
+      nameof(GetProjectileCheckedCells), builder);
+
+    Type genTemp = typeof(GenTemperature);
+    TryBindScratch<HashSet<Room>>(
+      genTemp, "beqRooms",
+      ref _vanillaGenTempBeqRooms,
+      nameof(GetGenTempBeqRooms), builder);
+    TryBindScratch<List<Room>>(
+      genTemp, "neighRooms",
+      ref _vanillaGenTempNeighRooms,
+      nameof(GetGenTempNeighRooms), builder);
+
     Volatile.Write(ref _scratchFieldMap, builder.ToFrozenDictionary());
 
     Type patch = typeof(ParallelHazardGuards);
@@ -820,6 +845,15 @@ internal static partial class ParallelHazardGuards {
       prefixPriority: Priority.First,
       finalizerPriority: Priority.Last);
 
+    // Non-pawn Projectile & GenTemperature shared static scratch buffers.
+    count += PatchScratchMethods(
+      harmony,
+      (typeof(Projectile), "CheckForFreeInterceptBetween", null),
+      (typeof(GenTemperature),
+        nameof(GenTemperature.EqualizeTemperaturesThroughBuilding), null));
+    count += PatchAllScratchOverloads(
+      harmony, typeof(GenTemperature), nameof(GenTemperature.PushHeat));
+
     return count;
   }
 
@@ -895,6 +929,9 @@ internal static partial class ParallelHazardGuards {
     _workerDijkstraQueue?.Clear();
     ClearList(_workerDijkstraSingleNodeList);
     ClearList(_workerDijkstraTmpResult);
+    ClearList(_workerProjectileCheckedCells);
+    ClearHashSet(_workerGenTempBeqRooms);
+    ClearList(_workerGenTempNeighRooms);
     _workerGrsFormatterWorking = false;
     _workerGrsSymbolParserWorking = false;
     _workerWantedPlantDef = null;
@@ -1273,6 +1310,21 @@ internal static partial class ParallelHazardGuards {
     ParallelTickContext.IsWorkerThread
       ? (_workerGenSightTmpCells ??= new List<IntVec3>())
       : _vanillaGenSightTmpCells!;
+
+  private static List<IntVec3> GetProjectileCheckedCells() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerProjectileCheckedCells ??= new List<IntVec3>())
+      : _vanillaProjectileCheckedCells!;
+
+  private static HashSet<Room> GetGenTempBeqRooms() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerGenTempBeqRooms ??= new HashSet<Room>())
+      : _vanillaGenTempBeqRooms!;
+
+  private static List<Room> GetGenTempNeighRooms() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerGenTempNeighRooms ??= new List<Room>())
+      : _vanillaGenTempNeighRooms!;
 
   private static List<VerbEntry> GetMvMeleeVerbs() =>
     ParallelTickContext.IsWorkerThread

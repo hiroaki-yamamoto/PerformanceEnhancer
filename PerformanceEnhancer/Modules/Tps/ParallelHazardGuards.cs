@@ -67,7 +67,8 @@ internal static partial class ParallelHazardGuards {
   //        JobPoolLock, PawnPathPoolLock, PathFinder QueueLock/PoolLock/
   //        DeltaLock, RegionTopologyLock (RW), ReachabilityCacheLock (RW),
   //        TickListLock, MapDrawerLock, BattleLogLock, LoopGuardReportedLock,
-  //        HaulSourcesLock (RW), BillStackLock (RW), per-handler
+  //        HaulSourcesLock (RW), BillStackLock (RW),
+  //        MessagesRepeatAvoiderLock, TileTempCacheLock, per-handler
   //        SituationalThoughtCoordinator gate, per-handler
   //        MemoryThoughtHandler MemLock.
   private static readonly Lock SimulationLock = new();
@@ -105,6 +106,8 @@ internal static partial class ParallelHazardGuards {
   private static readonly Lock MapDrawerLock = new();
   private static readonly Lock BattleLogLock = new();
   private static readonly Lock LoopGuardReportedLock = new();
+  private static readonly Lock MessagesRepeatAvoiderLock = new();
+  private static readonly Lock TileTempCacheLock = new();
 
   private static bool _defAssetsPreloaded;
 
@@ -135,6 +138,7 @@ internal static partial class ParallelHazardGuards {
     count += PatchSimplePoolSafety(harmony);
     count += PatchThoughtConcurrentSafety(harmony);
     count += PatchMechanitorAndRelationsSafety(harmony);
+    count += PatchSectionBSafety(harmony);
     count += PatchForeignModSafety(harmony);
     return count;
   }

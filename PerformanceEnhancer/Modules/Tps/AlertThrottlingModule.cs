@@ -1,7 +1,10 @@
+using System.Reflection;
+using System.Reflection.Emit;
 using HarmonyLib;
 using PerformanceEnhancer.Compat;
 using PerformanceEnhancer.Core.Compat;
 using PerformanceEnhancer.Core.Diagnostics;
+using PerformanceEnhancer.Core.Parallel;
 using PerformanceEnhancer.Core.Settings;
 using PerformanceEnhancer.Settings;
 using RimWorld;
@@ -14,11 +17,14 @@ namespace PerformanceEnhancer.Modules.Tps;
 /// <summary>
 /// OPT-TPS-11: Throttles <see cref="AlertsReadout.AlertsReadoutUpdate"/>
 /// alert recalculation to run at the live user-configured tick interval (no
-/// restart required) while keeping per-frame
-/// <see cref="Alert.AlertActiveUpdate"/> and mouseover highlight maintenance
-/// running for already-active alerts. Packs (mapIndex, tick) into a single
-/// atomic 64-bit state to prevent torn reads across threads. Cooperates with
-/// Missile Girl Proton by default unless overridden.
+/// restart required) and staggers the four periodic alert scans (quests,
+/// precepts, scenario parts, and delayed actions) via
+/// <see cref="StaggeredAlertScheduler"/> so they never spike on the same
+/// frame, while keeping per-frame <see cref="Alert.AlertActiveUpdate"/> and
+/// mouseover highlight maintenance running for already-active alerts.
+/// Packs (mapIndex, tick) into a single atomic 64-bit state to prevent torn
+/// reads across threads. Cooperates with Missile Girl Proton by default
+/// unless overridden.
 /// </summary>
 public sealed class AlertThrottlingModule : PatchModuleBase {
   public const string ModuleId = "OPT-TPS-11";
@@ -31,6 +37,7 @@ public sealed class AlertThrottlingModule : PatchModuleBase {
   // Packed as ((long)mapIndex << 32) | (uint)tick; UninitializedState uses
   // int.MinValue in the high word, which is never a valid map index.
   private static long _lastState = UninitializedState;
+  private static readonly StaggeredAlertScheduler Scheduler = new();
   private static AccessTools.FieldRef<AlertsReadout, List<Alert>>?
     _activeAlertsRef;
   private static AccessTools.FieldRef<AlertsReadout, int>?
@@ -71,7 +78,8 @@ public sealed class AlertThrottlingModule : PatchModuleBase {
       nameof(AlertsReadout.AlertsReadoutUpdate),
       Type.EmptyTypes,
       typeof(AlertThrottlingModule),
-      prefix: nameof(PrefixAlertsUpdate));
+      prefix: nameof(PrefixAlertsUpdate),
+      transpiler: nameof(TranspileStaggerPeriodicChecks));
 
     return PatchApplyResult.Succeeded(
       this,
@@ -82,6 +90,7 @@ public sealed class AlertThrottlingModule : PatchModuleBase {
   /// <inheritdoc />
   public override void OnWorldOrMapReset() {
     Volatile.Write(ref _lastState, UninitializedState);
+    Scheduler.Reset();
   }
 
   private static bool PrefixAlertsUpdate(AlertsReadout __instance) {
@@ -114,10 +123,68 @@ public sealed class AlertThrottlingModule : PatchModuleBase {
 
       if (Interlocked.CompareExchange(
           ref _lastState, nextState, prevState) == prevState) {
+        Scheduler.AdvanceCycle();
         ModuleDiagnostics.RecordMiss(ModuleId);
         return true;
       }
     }
+  }
+
+  /// <summary>
+  /// Returns <c>true</c> when the periodic alert scan for
+  /// <paramref name="categoryIndex"/> should be skipped this frame, replacing
+  /// vanilla's simultaneous <c>Time.frameCount % 20 != 0</c> checks.
+  /// </summary>
+  private static bool ShouldSkipPeriodicCategory(int categoryIndex) {
+    OptimizationSettings settings = PerformanceEnhancerMod.Settings;
+    int frameCount = Time.frameCount;
+    if (!settings.EnableAlertThrottling) {
+      return frameCount % StaggeredAlertScheduler.VanillaPeriodFrames != 0;
+    }
+    int interval = SettingsDefaults.ClampAlertInterval(
+      settings.AlertUpdateIntervalTicks);
+    return !Scheduler.ShouldRunCategory(categoryIndex, interval, frameCount);
+  }
+
+  private static IEnumerable<CodeInstruction> TranspileStaggerPeriodicChecks(
+    IEnumerable<CodeInstruction> instructions) {
+    MethodInfo getFrameCount = HarmonyPatchHelper.RequireMethod(
+      typeof(Time), "get_frameCount", Type.EmptyTypes);
+    MethodInfo shouldSkip = HarmonyPatchHelper.RequireMethod(
+      typeof(AlertThrottlingModule),
+      nameof(ShouldSkipPeriodicCategory),
+      new[] { typeof(int) });
+
+    var list = new List<CodeInstruction>(instructions);
+    int category = 0;
+    for (int i = 0; i < list.Count; i++) {
+      if (category < StaggeredAlertScheduler.CategoryCount &&
+          i + 3 < list.Count &&
+          list[i].Calls(getFrameCount) &&
+          IsIntConstant(
+            list[i + 1], StaggeredAlertScheduler.VanillaPeriodFrames) &&
+          list[i + 2].opcode == OpCodes.Rem &&
+          (list[i + 3].opcode == OpCodes.Brtrue ||
+           list[i + 3].opcode == OpCodes.Brtrue_S)) {
+        CodeInstruction first = list[i];
+        yield return new CodeInstruction(OpCodes.Ldc_I4, category) {
+          labels = first.labels,
+          blocks = first.blocks
+        };
+        yield return new CodeInstruction(OpCodes.Call, shouldSkip);
+        category++;
+        i += 2;
+        continue;
+      }
+      yield return list[i];
+    }
+  }
+
+  private static bool IsIntConstant(CodeInstruction instr, int expected) {
+    return (instr.opcode == OpCodes.Ldc_I4_S &&
+        instr.operand is sbyte sb && sb == expected) ||
+      (instr.opcode == OpCodes.Ldc_I4 &&
+        instr.operand is int v && v == expected);
   }
 
   /// <summary>

@@ -20,12 +20,17 @@ internal static partial class ParallelHazardGuards {
 
   private static FieldInfo? _mgBeautyCurPawnField;
   private static AccessTools.FieldRef<Pawn?>? _mgBeautyCurPawnRef;
+  private static FieldInfo? _bulkLoadUnloadFlagField;
+  private static AccessTools.FieldRef<bool>? _bulkLoadUnloadFlagRef;
   private static AccessTools.FieldRef<Thing, sbyte>? _thingMapIndexRef;
   private static Action<Pawn, ITrader>? _findAndTradeDoTrade;
   private static Action<Pawn>? _findAndTradeDoTradeShips;
 
   [ThreadStatic]
   private static Pawn? _workerBeautyCurPawn;
+
+  [ThreadStatic]
+  private static bool _workerBulkLoadUnloadFlag;
 
   [ThreadStatic]
   private static Dictionary<MethodBase, int>? _workerLoopGuardDepth;
@@ -51,6 +56,7 @@ internal static partial class ParallelHazardGuards {
 
   private static void ClearWorkerForeignBuffers() {
     _workerBeautyCurPawn = null;
+    _workerBulkLoadUnloadFlag = false;
     Dictionary<MethodBase, int>? depths = _workerLoopGuardDepth;
     if (depths != null && depths.Count > 0) {
       depths.Clear();
@@ -689,11 +695,256 @@ internal static partial class ParallelHazardGuards {
     Type? util = AccessTools.TypeByName(
       "BulkLoadForTransporters.Core.Utils.WorkGiver_Utility");
     if (util != null) {
-      count += PatchAllWrappedSimulationLock(
-        harmony, util, "HasPotentialBulkWork");
+      count += PatchMethodsWrappedSimulationLock(
+        harmony, util, "HasPotentialBulkWork", "TryGiveBulkJob");
+    }
+
+    Type? manager = AccessTools.TypeByName(
+      "BulkLoadForTransporters.Core.CentralLoadManager");
+    if (manager != null) {
+      count += PatchMethodsWrappedSimulationLock(
+        harmony,
+        manager,
+        "RegisterOrUpdateTask",
+        "ClaimItems",
+        "Notify_ItemLoaded",
+        "ReleaseClaimsForPawn",
+        "ReleaseClaimsForPawnFromTask",
+        "GetAvailableToClaim",
+        "HasWork",
+        "AnyClaimsInProgress",
+        "IsTaskActive",
+        "IsIdle",
+        "GetAllActiveWorkers",
+        "Notify_MapRemoved");
+    }
+
+    // Detect BulkLoad presence before patching vanilla subtract/deposit paths.
+    Type? globalUtil = AccessTools.TypeByName(
+      "BulkLoadForTransporters.Core.Utils.Global_Utility");
+    if (adapter == null && util == null && manager == null &&
+        globalUtil == null) {
+      return count;
+    }
+
+    count += PatchAllWrappedSimulationLock(
+      harmony, typeof(CompTransporter), "SubtractFromToLoadList");
+    count += PatchAllWrappedSimulationLock(
+      harmony, typeof(MapPortal), "SubtractFromToLoadList");
+
+    count += PatchBulkLoadBeginUnloadSessions(harmony);
+    count += PatchBulkLoadManagedUnloadFlag(harmony, globalUtil);
+
+    return count;
+  }
+
+  private static int PatchBulkLoadBeginUnloadSessions(Harmony harmony) {
+    Type? driverBase = AccessTools.TypeByName(
+      "BulkLoadForTransporters.Jobs.JobDriver_BulkLoadBase");
+    FieldInfo? unloadField = driverBase == null
+      ? null
+      : AccessTools.Field(driverBase, "_unloadTransferables");
+    if (unloadField == null) {
+      return 0;
+    }
+
+    var simPrefix = new HarmonyMethod(
+      typeof(ParallelHazardGuards), nameof(EnterSimulationLock)) {
+      priority = Priority.First
+    };
+    var simFinalizer = new HarmonyMethod(
+      typeof(ParallelHazardGuards), nameof(ExitSimulationLock)) {
+      priority = Priority.Last
+    };
+
+    int count = 0;
+    string[] sessionTypes = {
+      "BulkLoadForTransporters.Toils_LoadTransporters." +
+        "Toil_BeginUnloadSessionForTransporters",
+      "BulkLoadForTransporters.Toils_LoadPortal.Toil_BeginUnloadSession"
+    };
+    for (int i = 0; i < sessionTypes.Length; i++) {
+      Type? toilType = AccessTools.TypeByName(sessionTypes[i]);
+      if (toilType == null) {
+        continue;
+      }
+      count += PatchBulkLoadClosuresReferencingField(
+        harmony,
+        toilType,
+        unloadField,
+        prefix: simPrefix,
+        finalizer: simFinalizer);
+    }
+    return count;
+  }
+
+  private static int PatchBulkLoadManagedUnloadFlag(
+    Harmony harmony,
+    Type? globalUtil) {
+    FieldInfo? flagField = globalUtil == null
+      ? null
+      : AccessTools.Field(globalUtil, "IsExecutingManagedUnload");
+    if (flagField == null ||
+        !flagField.IsStatic ||
+        flagField.FieldType != typeof(bool)) {
+      return 0;
+    }
+
+    _bulkLoadUnloadFlagField = flagField;
+    _bulkLoadUnloadFlagRef =
+      AccessTools.StaticFieldRefAccess<bool>(flagField);
+
+    var transpiler = new HarmonyMethod(
+      typeof(ParallelHazardGuards),
+      nameof(TranspileBulkLoadUnloadFlag));
+    var simPrefix = new HarmonyMethod(
+      typeof(ParallelHazardGuards), nameof(EnterSimulationLock)) {
+      priority = Priority.First
+    };
+    var simFinalizer = new HarmonyMethod(
+      typeof(ParallelHazardGuards), nameof(ExitSimulationLock)) {
+      priority = Priority.Last
+    };
+
+    int count = 0;
+
+    // Isolate the static IsExecutingManagedUnload flag per worker thread so
+    // concurrent vanilla SubtractFromToLoadList calls never observe another
+    // worker's managed unload scope.
+    string[] subtractPatchTypes = {
+      "BulkLoadForTransporters.HarmonyPatches.LoadTransporters." +
+        "SmartSubtraction_Patch",
+      "BulkLoadForTransporters.HarmonyPatches.LoadPortal." +
+        "MapPortal_SubtractFromToLoadList_Patch"
+    };
+    for (int i = 0; i < subtractPatchTypes.Length; i++) {
+      Type? patchType = AccessTools.TypeByName(subtractPatchTypes[i]);
+      MethodInfo? prefix = patchType == null
+        ? null
+        : AccessTools.Method(patchType, "Prefix");
+      if (prefix == null) {
+        continue;
+      }
+      harmony.Patch(prefix, transpiler: transpiler);
+      count++;
+    }
+
+    // Serialize deposit toil actions under SimulationLock to match
+    // GetTransferables / HasPotentialBulkWork / GenPlace / TryDropCarriedThing
+    // and prevent concurrent innerContainer, leftToLoad, and
+    // CentralLoadManager mutations (e.g. CountInContainer Collection-modified
+    // exceptions and double-subtracted manifest counts).
+    string[] depositToilTypes = {
+      "BulkLoadForTransporters.Toils_LoadTransporters.Toil_DepositItem",
+      "BulkLoadForTransporters.Toils_LoadPortal.Toil_DepositItemForPortal"
+    };
+    for (int i = 0; i < depositToilTypes.Length; i++) {
+      Type? toilType = AccessTools.TypeByName(depositToilTypes[i]);
+      if (toilType == null) {
+        continue;
+      }
+      count += PatchBulkLoadClosuresReferencingField(
+        harmony,
+        toilType,
+        flagField,
+        prefix: simPrefix,
+        finalizer: simFinalizer,
+        transpiler: transpiler);
     }
 
     return count;
+  }
+
+  private static int PatchBulkLoadClosuresReferencingField(
+    Harmony harmony,
+    Type ownerType,
+    FieldInfo targetField,
+    HarmonyMethod? prefix = null,
+    HarmonyMethod? finalizer = null,
+    HarmonyMethod? transpiler = null) {
+    int count = 0;
+    Type[] nested = ownerType.GetNestedTypes(
+      BindingFlags.NonPublic | BindingFlags.Public);
+    for (int i = 0; i < nested.Length; i++) {
+      foreach (MethodInfo method in AccessTools.GetDeclaredMethods(
+          nested[i])) {
+        if (method.IsStatic ||
+            method.IsAbstract ||
+            method.IsGenericMethodDefinition ||
+            method.ReturnType != typeof(void) ||
+            method.GetParameters().Length != 0 ||
+            method.GetMethodBody() == null) {
+          continue;
+        }
+        if (!MethodReferencesField(method, targetField)) {
+          continue;
+        }
+        harmony.Patch(
+          method,
+          prefix: prefix,
+          finalizer: finalizer,
+          transpiler: transpiler);
+        count++;
+      }
+    }
+    return count;
+  }
+
+  private static bool MethodReferencesField(
+    MethodInfo method,
+    FieldInfo targetField) {
+    List<CodeInstruction> instructions =
+      PatchProcessor.GetOriginalInstructions(method);
+    for (int i = 0; i < instructions.Count; i++) {
+      CodeInstruction instr = instructions[i];
+      if ((instr.opcode == OpCodes.Ldsfld ||
+           instr.opcode == OpCodes.Stsfld ||
+           instr.opcode == OpCodes.Ldfld ||
+           instr.opcode == OpCodes.Stfld) &&
+          Equals(instr.operand, targetField)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static IEnumerable<CodeInstruction> TranspileBulkLoadUnloadFlag(
+    IEnumerable<CodeInstruction> instructions) {
+    FieldInfo field = _bulkLoadUnloadFlagField!;
+    MethodInfo getter = HarmonyPatchHelper.RequireMethod(
+      typeof(ParallelHazardGuards), nameof(GetBulkLoadUnloadFlag));
+    MethodInfo setter = HarmonyPatchHelper.RequireMethod(
+      typeof(ParallelHazardGuards), nameof(SetBulkLoadUnloadFlag));
+    foreach (CodeInstruction instr in instructions) {
+      if (instr.opcode == OpCodes.Ldsfld && Equals(instr.operand, field)) {
+        yield return new CodeInstruction(OpCodes.Call, getter) {
+          labels = instr.labels,
+          blocks = instr.blocks
+        };
+        continue;
+      }
+      if (instr.opcode == OpCodes.Stsfld && Equals(instr.operand, field)) {
+        yield return new CodeInstruction(OpCodes.Call, setter) {
+          labels = instr.labels,
+          blocks = instr.blocks
+        };
+        continue;
+      }
+      yield return instr;
+    }
+  }
+
+  private static bool GetBulkLoadUnloadFlag() =>
+    ParallelTickContext.IsWorkerThread
+      ? _workerBulkLoadUnloadFlag
+      : _bulkLoadUnloadFlagRef!();
+
+  private static void SetBulkLoadUnloadFlag(bool value) {
+    if (ParallelTickContext.IsWorkerThread) {
+      _workerBulkLoadUnloadFlag = value;
+      return;
+    }
+    _bulkLoadUnloadFlagRef!() = value;
   }
 
   // ---- UltimateGeneMachine (BuBuGarlic.UltimateGeneMachine) ----
