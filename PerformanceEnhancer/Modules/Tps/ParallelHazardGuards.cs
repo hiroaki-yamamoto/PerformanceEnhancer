@@ -71,6 +71,7 @@ internal static partial class ParallelHazardGuards {
   //        MessagesRepeatAvoiderLock, TileTempCacheLock,
   //        OmniDomeLock (RW; wait-free TryGetNetworkAt fast path),
   //        OmniInterceptorLock (RW; concurrent reads via read lock),
+  //        RulePackCacheLock (cold-path lazy RulePackDef/RulePack init),
   //        per-handler SituationalThoughtCoordinator gate, per-handler
   //        MemoryThoughtHandler MemLock.
   private static readonly Lock SimulationLock = new();
@@ -136,6 +137,7 @@ internal static partial class ParallelHazardGuards {
     // ReservationManager.CanReserve observes _reservationTmpReserversIsolated
     // and WorkGiver_DoBill lock selection observes _doBillScratchIsolated.
     count += PatchAllScratchBuffers(harmony);
+    count += PatchGrammarResolverSafety(harmony);
     count += PatchWorkGiverDoBillSafety(harmony);
     count += PatchHazardSites(harmony);
     count += PatchMapAndPathSafety(harmony);
@@ -172,6 +174,7 @@ internal static partial class ParallelHazardGuards {
   /// </summary>
   public static void ClearWorkerBuffers() {
     ClearWorkerScratchBuffers();
+    ClearWorkerGrammarResolver();
     ClearWorkerSearchAndCombatBuffers();
     ClearWorkerWorkSettingsBuffers();
     ClearWorkerDoBillBuffers();
