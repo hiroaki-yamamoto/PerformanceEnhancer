@@ -24,3 +24,6 @@ description: |
   (iow. The code must be thread-safe.)
 7. If `.editorconfig` is provided, and `max_line_length` is specified for
   the file (unless the file is binary), wrap words to follow the field.
+8. If asynchronous processing, concurrent processing, or parallel processing
+   is being used, and exclusive processing is used, replace them with
+   lock-free/write-wait-free implementations if possible.

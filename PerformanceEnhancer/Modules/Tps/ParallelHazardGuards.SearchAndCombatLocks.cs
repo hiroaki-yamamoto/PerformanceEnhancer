@@ -1313,7 +1313,7 @@ internal static partial class ParallelHazardGuards {
 
   private static bool PrefixRoomGetBorderCellsCached(
     Room __instance,
-    ref List<IntVec3> __result,
+    ref IEnumerable<IntVec3> __result,
     out bool __state) {
     if (!ParallelTickContext.IsWorkerThread || __instance == null) {
       __state = false;
@@ -1360,13 +1360,18 @@ internal static partial class ParallelHazardGuards {
   private static void PostfixRoomGetBorderCellsCached(
     Room __instance,
     bool __state,
-    ref List<IntVec3>? __result) {
+    ref IEnumerable<IntVec3>? __result) {
     if (!__state || __instance == null || __result == null) {
       return;
     }
-    __result = __result.Count == 0
-      ? WorkerEmptyIntVec3List
-      : new List<IntVec3>(__result);
+    if (__result is List<IntVec3> list) {
+      __result = list.Count == 0
+        ? WorkerEmptyIntVec3List
+        : new List<IntVec3>(list);
+      return;
+    }
+    var copy = new List<IntVec3>(__result);
+    __result = copy.Count == 0 ? WorkerEmptyIntVec3List : copy;
   }
 
   private static void ExitRoomBorderCellsWrite(
