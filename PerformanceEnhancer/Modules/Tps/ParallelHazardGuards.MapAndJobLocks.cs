@@ -165,8 +165,8 @@ internal static partial class ParallelHazardGuards {
       "CalculateWealthFloors");
 
     // 8 & 9. SituationalThoughtHandler & MemoryThoughtHandler
-    // (patched in ParallelHazardGuards.Thoughts.cs with wait-free COW for
-    // MemoryThoughtHandler.memories).
+    // (patched in ParallelHazardGuards.Thoughts.cs with wait-free snapshots,
+    // optimistic out-of-lock evaluation, leaf gates, and memory CoW).
 
     // 10. PawnRenderTree (dynamicNodeTypeInstances + virtual node hooks)
     count += PatchAllWrappedSimulationLock(

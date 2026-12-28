@@ -127,4 +127,77 @@ public sealed class ThoughtMemoryCowTests {
     Assert.Equal(new[] { first, second }, before);
     Assert.Equal(new[] { first, third }, holder.Memories);
   }
+
+  [Fact]
+  public async Task LeafLockBatchRemovalAndAddsNeverLoseUpdates() {
+    var holder = new MemoryHolder();
+    var leafLock = new Lock();
+    int added = 0;
+    int removed = 0;
+
+    Task[] writers = new Task[4];
+    for (int w = 0; w < writers.Length; w++) {
+      int group = w;
+      writers[w] = Task.Run(() => {
+        for (int i = 0; i < 1500; i++) {
+          if ((i & 3) == 0) {
+            // Simulate wait-free scan followed by single-pass batch removal.
+            List<MemoryItem> snap = Volatile.Read(ref holder.Memories);
+            bool any = false;
+            for (int j = 0; j < snap.Count; j++) {
+              if (snap[j].Id % 4 == group) {
+                any = true;
+                break;
+              }
+            }
+            if (!any) {
+              continue;
+            }
+            leafLock.Enter();
+            try {
+              List<MemoryItem> cur = Volatile.Read(ref holder.Memories);
+              List<MemoryItem>? next = null;
+              int localRemoved = 0;
+              for (int j = 0; j < cur.Count; j++) {
+                MemoryItem item = cur[j];
+                if (item.Id % 4 == group) {
+                  if (next == null) {
+                    next = new List<MemoryItem>(cur.Count - 1);
+                    for (int k = 0; k < j; k++) {
+                      next.Add(cur[k]);
+                    }
+                  }
+                  localRemoved++;
+                } else {
+                  next?.Add(item);
+                }
+              }
+              if (next != null) {
+                Volatile.Write(ref holder.Memories, next);
+                Interlocked.Add(ref removed, localRemoved);
+              }
+            } finally {
+              leafLock.Exit();
+            }
+          } else {
+            var item = new MemoryItem((i * 4) + group);
+            leafLock.Enter();
+            try {
+              List<MemoryItem> cur = Volatile.Read(ref holder.Memories);
+              var next = new List<MemoryItem>(cur.Count + 1);
+              next.AddRange(cur);
+              next.Add(item);
+              Volatile.Write(ref holder.Memories, next);
+              Interlocked.Increment(ref added);
+            } finally {
+              leafLock.Exit();
+            }
+          }
+        }
+      });
+    }
+
+    await Task.WhenAll(writers);
+    Assert.Equal(added - removed, Volatile.Read(ref holder.Memories).Count);
+  }
 }

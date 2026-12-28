@@ -21,9 +21,9 @@ internal static partial class ParallelHazardGuards {
   //
   //   Level 1: SimulationLock (reentrant; unifies cyclic simulation mutators
   //      and scratch-list subsystems such as Job commits, GenSpawn, Thing
-  //      lifecycle, WealthWatcher, ThoughtHandlers, DesignationManager,
-  //      RegionAndRoomUpdater rebuilds, and scratch-list MapPawns/Room
-  //      accessors).
+  //      lifecycle, WealthWatcher, DesignationManager,
+  //      RegionAndRoomUpdater rebuilds, MemoryThoughtHandler.TryGainMemory,
+  //      and scratch-list MapPawns/Room accessors).
   //      Read-only job/graph searches (JobGiver, GenClosest, Reachability,
   //      RegionTraverser, Region.DangerFor) execute optimistically outside
   //      SimulationLock using thread-local BFS buffers and leaf locks.
@@ -62,7 +62,9 @@ internal static partial class ParallelHazardGuards {
   //        JobPoolLock, PawnPathPoolLock, PathFinder QueueLock/PoolLock/
   //        DeltaLock, RegionTopologyLock (RW), ReachabilityCacheLock (RW),
   //        TickListLock, MapDrawerLock, BattleLogLock, LoopGuardReportedLock,
-  //        HaulSourcesLock (RW), BillStackLock (RW).
+  //        HaulSourcesLock (RW), BillStackLock (RW), per-handler
+  //        SituationalThoughtCoordinator gate, per-handler
+  //        MemoryThoughtHandler MemLock.
   private static readonly Lock SimulationLock = new();
 
   // Level 2 subsystem RW / leaf locks
@@ -144,6 +146,7 @@ internal static partial class ParallelHazardGuards {
     ClearDoBillCaches();
     ClearPathFindingCaches();
     ClearJobSearchCaches();
+    ClearThoughtCaches();
     ClearMechanitorAndBuildingCaches();
   }
 
@@ -157,6 +160,7 @@ internal static partial class ParallelHazardGuards {
     ClearWorkerDoBillBuffers();
     ClearWorkerPeekCells();
     ClearWorkerJobSearchBuffers();
+    ClearWorkerThoughtBuffers();
     ClearWorkerMechanitorBuffers();
     ClearWorkerForeignBuffers();
   }
@@ -223,6 +227,7 @@ internal static partial class ParallelHazardGuards {
     }
 
     PreloadWorkGiverWorkers();
+    PreloadThoughtDefs();
   }
 
   // ---- Shared Harmony guard patching shortcuts ----
