@@ -325,15 +325,15 @@ internal static partial class ParallelHazardGuards {
 
   private static bool PrefixAttackTargetsGetPotential(
     AttackTargetsCache __instance,
-    IAttackTargetSearcher searcher,
+    IAttackTargetSearcher th,
     ref List<IAttackTarget> __result) {
     if (!ParallelTickContext.IsWorkerThread ||
         __instance == null ||
-        searcher == null) {
+        th == null) {
       return true;
     }
 
-    Thing? searcherThing = searcher.Thing;
+    Thing? searcherThing = th.Thing;
     if (searcherThing == null) {
       __result = WorkerEmptyAttackTargetList;
       return false;
@@ -375,7 +375,7 @@ internal static partial class ParallelHazardGuards {
       }
     }
 
-    if (searcher is Pawn pawn) {
+    if (th is Pawn pawn) {
       Map? map = _atcMapRef!(__instance);
       if (map?.mapPawns != null) {
         if (PrisonBreakUtility.IsPrisonBreaking(pawn) &&
