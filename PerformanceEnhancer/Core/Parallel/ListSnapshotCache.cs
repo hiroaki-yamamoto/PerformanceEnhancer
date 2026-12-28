@@ -43,6 +43,60 @@ public sealed class ListSnapshotCache<T> {
   }
 
   /// <summary>
+  /// Returns a shared empty list when <paramref name="source"/> is empty or
+  /// contains only <c>null</c> entries, or an immutable cached copy with
+  /// <c>null</c> entries stripped without mutating <paramref name="source"/>.
+  /// </summary>
+  /// <param name="source">
+  /// Live backing list inspected while the caller holds the read lock.
+  /// </param>
+  /// <returns>
+  /// A read-only snapshot safe to iterate after releasing the lock.
+  /// </returns>
+  public List<T> GetOrCreateNonNull(List<T> source) {
+    ArgumentNullException.ThrowIfNull(source);
+    int count = source.Count;
+    if (count == 0) {
+      return EmptySnapshot;
+    }
+    if (_snapshots.TryGetValue(source, out List<T>? cached)) {
+      return cached;
+    }
+
+    int firstNull = -1;
+    for (int i = 0; i < count; i++) {
+      if (source[i] is null) {
+        firstNull = i;
+        break;
+      }
+    }
+
+    List<T> copy;
+    if (firstNull < 0) {
+      copy = new List<T>(source);
+    } else {
+      copy = new List<T>(count - 1);
+      for (int i = 0; i < firstNull; i++) {
+        copy.Add(source[i]);
+      }
+      for (int i = firstNull + 1; i < count; i++) {
+        T item = source[i];
+        if (item is not null) {
+          copy.Add(item);
+        }
+      }
+      if (copy.Count == 0) {
+        copy = EmptySnapshot;
+      }
+    }
+
+    Volatile.Write(ref _populated, 1);
+    List<T> result = _snapshots.GetOrAdd(source, copy);
+    Volatile.Write(ref _populated, 1);
+    return result;
+  }
+
+  /// <summary>
   /// Evicts all cached snapshots so subsequent readers capture updated
   /// contents. Previously returned snapshot lists remain intact for any
   /// in-flight readers.

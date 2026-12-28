@@ -38,11 +38,17 @@ internal static partial class ParallelHazardGuards {
   //      - Per-Pawn_WorkSettings DualListSnapshotCache gate (lock-free read
   //        fast paths for GetPriority and WorkGiversInOrder* snapshots;
   //        mutators acquire Level 1 -> per-instance BeginWrite/EndWrite).
+  //      - MapPawnsSpawnedLock (RW): writers (including shamblers) acquire
+  //        Level 1 -> Level 2e write; direct spawned backing-list and faction
+  //        list reads return cached immutable ListSnapshotCache<Pawn> copies
+  //        under Level 2e read; derived spawned MapPawns queries and spawned-
+  //        only PawnsFinder queries release Level 2e read before filtering
+  //        lock-free. Unspawned / world-level queries remain on Level 1.
   //      - ReservationLock (RW), CapacityCacheLock (RW), RoomStatsLock (RW),
-  //        MapPawnsSpawnedLock (RW), ListerMergeablesLock (RW),
-  //        ResourceCounterLock (RW): writers acquire Level 1 -> Level 2 write;
-  //        pure/fast-path readers acquire Level 2 read only (ReservationLock
-  //        readers may call Level 3 PhysicalReservationLock reads).
+  //        ListerMergeablesLock (RW), ResourceCounterLock (RW): writers
+  //        acquire Level 1 -> Level 2 write; pure/fast-path readers acquire
+  //        Level 2 read only (ReservationLock readers may call Level 3
+  //        PhysicalReservationLock reads).
   //      - Pure-leaf Level 2 locks: TaleManagerLock (RW), HiddenItemsLock
   //        (RW), RealtimeMoteLock.
   //
@@ -126,6 +132,7 @@ internal static partial class ParallelHazardGuards {
     PendingAbilitySymbols.Clear();
     PendingInteractionSymbols.Clear();
     ClearConcurrentSnapshotCaches();
+    ClearMapPawnsCaches();
     ClearWorkSettingsCaches();
     ClearPathFindingCaches();
     ClearJobSearchCaches();

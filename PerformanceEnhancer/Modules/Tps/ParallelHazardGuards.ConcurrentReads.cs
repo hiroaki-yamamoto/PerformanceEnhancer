@@ -32,8 +32,6 @@ internal static partial class ParallelHazardGuards {
   // thread, and cleared on world/map reset).
   private static readonly ConditionalWeakTable<ListerThings,
     ListSnapshotCache<Thing>> ListerThingsSnapshots = new();
-  private static readonly ConditionalWeakTable<MapPawns,
-    ListSnapshotCache<Pawn>> MapPawnsSpawnedSnapshots = new();
   private static readonly ConditionalWeakTable<ListerMergeables,
     ListSnapshotCache<Thing>> ListerMergeablesSnapshots = new();
   private static readonly ConditionalWeakTable<ReservationManager,
@@ -69,8 +67,6 @@ internal static partial class ParallelHazardGuards {
   private static AccessTools.FieldRef<Room, DefMap<RoomStatDef, float>?>?
     _roomStatsRef;
 
-  private static AccessTools.FieldRef<MapPawns, List<Pawn>>?
-    _mapPawnsSpawnedRef;
   private static AccessTools.FieldRef<ThingGrid, Map>? _thingGridMapRef;
   private static AccessTools.FieldRef<
     ReservationManager, List<ReservationManager.Reservation>>?
@@ -78,7 +74,6 @@ internal static partial class ParallelHazardGuards {
 
   private static void ClearConcurrentSnapshotCaches() {
     ListerThingsSnapshots.Clear();
-    MapPawnsSpawnedSnapshots.Clear();
     ListerMergeablesSnapshots.Clear();
     ReservationSnapshots.Clear();
     PatherLocks.Clear();
@@ -792,67 +787,6 @@ internal static partial class ParallelHazardGuards {
     }
     EnterLevel1AndWrite(RoomStatsLock, out __state);
     return true;
-  }
-
-  // ---- Level 2e: MapPawns.AllPawnsSpawned concurrent cached snapshots ----
-
-  private static bool TryBindMapPawnsSpawnedFastPath() {
-    if (AccessTools.Field(typeof(MapPawns), "pawnsSpawned") == null) {
-      return false;
-    }
-    _mapPawnsSpawnedRef =
-      AccessTools.FieldRefAccess<MapPawns, List<Pawn>>("pawnsSpawned");
-    return true;
-  }
-
-  private static void EnterSimAndMapPawnsSpawnedWrite(
-    MapPawns __instance,
-    out bool __state) {
-    EnterLevel1AndWrite(MapPawnsSpawnedLock, out __state);
-    InvalidateSnapshot(MapPawnsSpawnedSnapshots, __instance);
-  }
-
-  private static void ExitSimAndMapPawnsSpawnedWrite(
-    MapPawns __instance,
-    bool __state) {
-    try {
-      InvalidateSnapshot(MapPawnsSpawnedSnapshots, __instance);
-    } finally {
-      ExitLevel1AndWrite(MapPawnsSpawnedLock, __state);
-    }
-  }
-
-  private static bool PrefixMapPawnsAllPawnsSpawned(
-    MapPawns __instance,
-    ref IReadOnlyList<Pawn> __result) {
-    if (!ParallelTickContext.IsWorkerThread || __instance == null) {
-      return true;
-    }
-    MapPawnsSpawnedLock.EnterReadLock();
-    try {
-      List<Pawn> live = _mapPawnsSpawnedRef!(__instance);
-      __result = MapPawnsSpawnedSnapshots
-        .GetOrCreateValue(__instance)
-        .GetOrCreate(live);
-      return false;
-    } finally {
-      MapPawnsSpawnedLock.ExitReadLock();
-    }
-  }
-
-  private static bool PrefixMapPawnsAllPawnsSpawnedCount(
-    MapPawns __instance,
-    ref int __result) {
-    if (!ParallelTickContext.IsWorkerThread || __instance == null) {
-      return true;
-    }
-    MapPawnsSpawnedLock.EnterReadLock();
-    try {
-      __result = _mapPawnsSpawnedRef!(__instance).Count;
-      return false;
-    } finally {
-      MapPawnsSpawnedLock.ExitReadLock();
-    }
   }
 
   // ---- Level 2b: ReservationManager RW & Level 3c/3d leaf RW managers ----
