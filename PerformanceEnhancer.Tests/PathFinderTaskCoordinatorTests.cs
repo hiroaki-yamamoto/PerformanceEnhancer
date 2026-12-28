@@ -226,8 +226,8 @@ public sealed class PathFinderTaskCoordinatorTests {
         coord.PeakConcurrentSearches >= 2,
         String.Format("""
         coord.PeakConcurrentSearches should be more than / euqals to 2,
-         currently: {0}
-        """, coord.PeakConcurrentSearches)
+         currently: {0}, nump: {1}
+        """, coord.PeakConcurrentSearches, Environment.ProcessorCount)
       );
     }
   }
