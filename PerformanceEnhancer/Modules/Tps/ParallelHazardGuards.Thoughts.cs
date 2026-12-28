@@ -741,15 +741,28 @@ internal static partial class ParallelHazardGuards {
     return false;
   }
 
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  private static bool IsPawnTornDownForThoughts(Pawn pawn) {
+    Pawn_HealthTracker? health = Volatile.Read(ref pawn.health);
+    return pawn.Destroyed ||
+      health == null ||
+      health.Dead ||
+      Volatile.Read(ref pawn.needs) == null;
+  }
+
   private static void UpdateAllMoodThoughtsOptimistic(
     SituationalThoughtHandler handler,
     SituationalThoughtCoordinator<Thought_Situational> coord) {
     Pawn? pawn = handler.pawn;
-    if (pawn == null) {
+    if (pawn == null || IsPawnTornDownForThoughts(pawn)) {
       return;
     }
 
     for (int attempt = 0; attempt < MaxThoughtOptimisticAttempts; attempt++) {
+      if (IsPawnTornDownForThoughts(pawn)) {
+        return;
+      }
+
       // Phase 1: Snapshot under pure leaf gate.
       List<Thought_Situational> existing;
       int observedGen;
@@ -766,12 +779,22 @@ internal static partial class ParallelHazardGuards {
       }
 
       // Phase 2: Evaluate all ThoughtWorkers & Precepts outside ALL locks.
+      // Abort cleanly if Pawn.Kill tears down pawn.needs concurrently.
       var seenDefs = new HashSet<ThoughtDef>(existing.Count + 16);
       var existingEvals = new List<ThoughtEval>(existing.Count);
       for (int i = 0; i < existing.Count; i++) {
+        if (IsPawnTornDownForThoughts(pawn)) {
+          return;
+        }
         Thought_Situational t = existing[i];
         seenDefs.Add(t.def);
-        ThoughtState state = _sitCurrentState!(t);
+        ThoughtState state;
+        try {
+          state = _sitCurrentState!(t);
+        } catch (NullReferenceException)
+            when (IsPawnTornDownForThoughts(pawn)) {
+          return;
+        }
         existingEvals.Add(new ThoughtEval(t, state));
       }
 
@@ -780,12 +803,18 @@ internal static partial class ParallelHazardGuards {
       List<ThoughtDef> nonSocialDefs =
         ThoughtUtility.situationalNonSocialThoughtDefs;
       for (int i = 0; i < nonSocialDefs.Count; i++) {
+        if (IsPawnTornDownForThoughts(pawn)) {
+          return;
+        }
         ThoughtDef def = nonSocialDefs[i];
         if (!seenDefs.Add(def)) {
           continue;
         }
         Thought_Situational? created = TryCreateThoughtNoNotify(
-          pawn, def, out ThoughtState state);
+          pawn, def, out ThoughtState state, out bool aborted);
+        if (aborted) {
+          return;
+        }
         if (created != null) {
           (newEvals ??= new List<ThoughtEval>(8)).Add(
             new ThoughtEval(created, state));
@@ -805,15 +834,32 @@ internal static partial class ParallelHazardGuards {
           combinedForPrecepts ?? existing;
         List<Precept> precepts = pawn.Ideo.PreceptsListForReading;
         for (int i = 0; i < precepts.Count; i++) {
+          if (IsPawnTornDownForThoughts(pawn)) {
+            return;
+          }
           Precept? precept = precepts[i];
           if (precept == null) {
             continue;
           }
-          List<Thought_Situational> toAdd =
-            precept.SituationThoughtsToAdd(pawn, preceptTarget);
+          List<Thought_Situational> toAdd;
+          try {
+            toAdd = precept.SituationThoughtsToAdd(pawn, preceptTarget);
+          } catch (NullReferenceException)
+              when (IsPawnTornDownForThoughts(pawn)) {
+            return;
+          }
           for (int j = 0; j < toAdd.Count; j++) {
+            if (IsPawnTornDownForThoughts(pawn)) {
+              return;
+            }
             Thought_Situational pt = toAdd[j];
-            ThoughtState state = _sitCurrentState!(pt);
+            ThoughtState state;
+            try {
+              state = _sitCurrentState!(pt);
+            } catch (NullReferenceException)
+                when (IsPawnTornDownForThoughts(pawn)) {
+              return;
+            }
             (newEvals ??= new List<ThoughtEval>(4)).Add(
               new ThoughtEval(pt, state));
             if (combinedForPrecepts == null) {
@@ -830,12 +876,15 @@ internal static partial class ParallelHazardGuards {
       // Phase 3: Commit under pure leaf gate if generation is unchanged.
       List<ThoughtTransition>? transitions = null;
       bool committed = false;
+      bool tornDown = false;
       coord.EnterGate();
       try {
         if (coord.ConsumeSocialClearPending() && _sitGetSocialDict != null) {
           _sitGetSocialDict(handler).Clear();
         }
-        if (coord.CanCommitMood(observedGen)) {
+        if (IsPawnTornDownForThoughts(pawn)) {
+          tornDown = true;
+        } else if (coord.CanCommitMood(observedGen)) {
           List<Thought_Situational> live = _sitCachedRef!(handler);
           for (int i = 0; i < existingEvals.Count; i++) {
             ApplyEvaluatedState(existingEvals[i], ref transitions);
@@ -866,6 +915,10 @@ internal static partial class ParallelHazardGuards {
         coord.ExitGate();
       }
 
+      if (tornDown) {
+        return;
+      }
+
       // Phase 4: Fire memory transitions outside the leaf gate.
       if (transitions != null) {
         FlushTransitions(transitions);
@@ -889,7 +942,7 @@ internal static partial class ParallelHazardGuards {
     }
 
     Pawn? pawn = __instance.pawn;
-    if (pawn == null) {
+    if (pawn == null || IsPawnTornDownForThoughts(pawn)) {
       return false;
     }
 
@@ -916,36 +969,54 @@ internal static partial class ParallelHazardGuards {
       // Phase 2: Evaluate outside ALL locks.
       var evals = new List<ThoughtEval>(matching.Count);
       for (int i = 0; i < matching.Count; i++) {
+        if (IsPawnTornDownForThoughts(pawn)) {
+          return false;
+        }
         Thought_Situational t = matching[i];
-        evals.Add(new ThoughtEval(t, _sitCurrentState!(t)));
+        ThoughtState state;
+        try {
+          state = _sitCurrentState!(t);
+        } catch (NullReferenceException)
+            when (IsPawnTornDownForThoughts(pawn)) {
+          return false;
+        }
+        evals.Add(new ThoughtEval(t, state));
       }
 
       // Phase 3: Apply state under leaf gate and invalidate snapshot on flip.
       List<ThoughtTransition>? transitions = null;
       bool flipped = false;
       bool foundAny = false;
+      bool tornDown = false;
       coord.EnterGate();
       try {
-        for (int i = 0; i < evals.Count; i++) {
-          ThoughtEval ev = evals[i];
-          bool wasActive = ev.Thought.Active;
-          ApplyEvaluatedState(ev, ref transitions);
-          bool nowActive = ev.Thought.Active;
-          if (wasActive != nowActive) {
-            flipped = true;
+        if (IsPawnTornDownForThoughts(pawn)) {
+          tornDown = true;
+        } else {
+          for (int i = 0; i < evals.Count; i++) {
+            ThoughtEval ev = evals[i];
+            bool wasActive = ev.Thought.Active;
+            ApplyEvaluatedState(ev, ref transitions);
+            bool nowActive = ev.Thought.Active;
+            if (wasActive != nowActive) {
+              flipped = true;
+            }
+            if (nowActive) {
+              foundAny = true;
+              thoughts.Add(ev.Thought);
+            }
           }
-          if (nowActive) {
-            foundAny = true;
-            thoughts.Add(ev.Thought);
+          if (flipped) {
+            coord.InvalidateMoodSnapshot();
           }
-        }
-        if (flipped) {
-          coord.InvalidateMoodSnapshot();
         }
       } finally {
         coord.ExitGate();
       }
 
+      if (tornDown) {
+        return false;
+      }
       if (transitions != null) {
         FlushTransitions(transitions);
       }
@@ -957,7 +1028,10 @@ internal static partial class ParallelHazardGuards {
     // No active cached thought matched: evaluate TryCreateThought outside all
     // locks (matches vanilla, does not insert into cachedThoughts).
     Thought_Situational? created = TryCreateThoughtNoNotify(
-      pawn, def, out ThoughtState createdState);
+      pawn, def, out ThoughtState createdState, out bool aborted);
+    if (aborted || IsPawnTornDownForThoughts(pawn)) {
+      return false;
+    }
     if (created != null) {
       List<ThoughtTransition>? createTransitions = null;
       ApplyEvaluatedState(
@@ -1033,7 +1107,7 @@ internal static partial class ParallelHazardGuards {
     Pawn otherPawn,
     List<ISocialThought>? appendTo) {
     Pawn? pawn = handler.pawn;
-    if (pawn == null) {
+    if (pawn == null || IsPawnTornDownForThoughts(pawn)) {
       return;
     }
 
@@ -1042,6 +1116,10 @@ internal static partial class ParallelHazardGuards {
     int nowTick = Find.TickManager?.TicksGame ?? 0;
 
     for (int attempt = 0; attempt < MaxThoughtOptimisticAttempts; attempt++) {
+      if (IsPawnTornDownForThoughts(pawn)) {
+        return;
+      }
+
       // Phase 1: Check cache or snapshot existing thoughts under leaf gate.
       int observedGen;
       List<Thought_SituationalSocial>? existing = null;
@@ -1084,12 +1162,19 @@ internal static partial class ParallelHazardGuards {
         if (existing != null) {
           existingEvals = new List<SocialThoughtEval>(existing.Count);
           for (int i = 0; i < existing.Count; i++) {
+            if (IsPawnTornDownForThoughts(pawn)) {
+              return;
+            }
             Thought_SituationalSocial t = existing[i];
             seenDefs.Add(t.def);
             try {
               ThoughtState state = _sitCurrentState!(t);
               existingEvals.Add(new SocialThoughtEval(t, state));
             } catch (Exception ex) {
+              if (ex is NullReferenceException &&
+                  IsPawnTornDownForThoughts(pawn)) {
+                return;
+              }
               Log.Error(
                 $"Exception while recalculating {t.def} thought state " +
                 $"for pawn {pawn}: {ex}");
@@ -1100,12 +1185,18 @@ internal static partial class ParallelHazardGuards {
         List<ThoughtDef> socialDefs =
           ThoughtUtility.situationalSocialThoughtDefs;
         for (int i = 0; i < socialDefs.Count; i++) {
+          if (IsPawnTornDownForThoughts(pawn)) {
+            return;
+          }
           ThoughtDef def = socialDefs[i];
           if (seenDefs.Contains(def)) {
             continue;
           }
           Thought_SituationalSocial? created = TryCreateSocialThoughtNoNotify(
-            pawn, otherPawn, def, out ThoughtState state);
+            pawn, otherPawn, def, out ThoughtState state, out bool aborted);
+          if (aborted) {
+            return;
+          }
           if (created != null) {
             (newEvals ??= new List<SocialThoughtEval>(4)).Add(
               new SocialThoughtEval(created, state));
@@ -1118,13 +1209,16 @@ internal static partial class ParallelHazardGuards {
       // Phase 3: Commit under pure leaf gate if social generation is intact.
       List<ThoughtTransition>? transitions = null;
       bool committed = false;
+      bool tornDown = false;
       coord.EnterGate();
       try {
         if (coord.ConsumeMoodClearPending()) {
           _sitCachedRef!(handler).Clear();
           Volatile.Write(ref _sitDirtyRef!(handler), true);
         }
-        if (coord.CanCommitSocial(observedGen)) {
+        if (IsPawnTornDownForThoughts(pawn)) {
+          tornDown = true;
+        } else if (coord.CanCommitSocial(observedGen)) {
           IDictionary dict = _sitGetSocialDict!(handler);
           object? entry = dict[otherPawn];
           if (entry == null) {
@@ -1176,6 +1270,10 @@ internal static partial class ParallelHazardGuards {
         coord.ExitGate();
       }
 
+      if (tornDown) {
+        return;
+      }
+
       // Phase 4: Fire memory transitions outside the leaf gate.
       if (transitions != null) {
         FlushTransitions(transitions);
@@ -1189,8 +1287,14 @@ internal static partial class ParallelHazardGuards {
   private static Thought_Situational? TryCreateThoughtNoNotify(
     Pawn pawn,
     ThoughtDef def,
-    out ThoughtState state) {
+    out ThoughtState state,
+    out bool aborted) {
     state = ThoughtState.Inactive;
+    aborted = false;
+    if (IsPawnTornDownForThoughts(pawn)) {
+      aborted = true;
+      return null;
+    }
     if (!ThoughtUtility.CanGetThought(pawn, def)) {
       return null;
     }
@@ -1209,6 +1313,10 @@ internal static partial class ParallelHazardGuards {
         pawn.Ideo?.GetFirstPreceptAllowingSituationalThought(def);
       return thought;
     } catch (Exception ex) {
+      if (ex is NullReferenceException && IsPawnTornDownForThoughts(pawn)) {
+        aborted = true;
+        return null;
+      }
       Log.Error(
         $"Exception while recalculating {def} thought state " +
         $"for pawn {pawn}: {ex}");
@@ -1220,8 +1328,14 @@ internal static partial class ParallelHazardGuards {
     Pawn pawn,
     Pawn otherPawn,
     ThoughtDef def,
-    out ThoughtState state) {
+    out ThoughtState state,
+    out bool aborted) {
     state = ThoughtState.Inactive;
+    aborted = false;
+    if (IsPawnTornDownForThoughts(pawn)) {
+      aborted = true;
+      return null;
+    }
     if (!ThoughtUtility.CanGetThought(pawn, def)) {
       return null;
     }
@@ -1249,6 +1363,10 @@ internal static partial class ParallelHazardGuards {
         pawn.Ideo?.GetFirstPreceptAllowingSituationalThought(def);
       return thought;
     } catch (Exception ex) {
+      if (ex is NullReferenceException && IsPawnTornDownForThoughts(pawn)) {
+        aborted = true;
+        return null;
+      }
       Log.Error(
         $"Exception while recalculating {def} thought state " +
         $"for pawn {pawn}: {ex}");

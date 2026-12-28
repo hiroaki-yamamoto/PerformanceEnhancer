@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
@@ -35,6 +36,25 @@ internal static partial class ParallelHazardGuards {
   [ThreadStatic]
   private static Dictionary<MethodBase, int>? _workerLoopGuardDepth;
 
+  private static FieldInfo? _omniDomeLastMapField;
+  private static FieldInfo? _omniDomeLastManagerField;
+  private static Type? _omniDomeManagerType;
+  private static AccessTools.FieldRef<Map?>? _omniDomeLastMapRef;
+  private static Func<object?>? _omniDomeLastManagerGetter;
+  private static Action<object?>? _omniDomeLastManagerSetter;
+  private static Func<object, ICollection?>? _getOmniDomeNetworks;
+  private static Func<object, Array?>? _getOmniDomeNetworkCache;
+  private static Func<object, IntVec3>? _getOmniDomeCacheSize;
+
+  private static Func<object, bool>? _getOmniIntCacheDirty;
+  private static Func<object, Array?>? _getOmniIntCellCache;
+
+  [ThreadStatic]
+  private static Map? _workerOmniDomeLastMap;
+
+  [ThreadStatic]
+  private static object? _workerOmniDomeLastManager;
+
   private static int PatchForeignModSafety(Harmony harmony) {
     int count = 0;
     count += PatchMissileGirlTempCacheSafety(harmony);
@@ -43,6 +63,7 @@ internal static partial class ParallelHazardGuards {
     count += PatchMvcfManagedVerbSafety(harmony);
     count += PatchAutoTurretsLoopGuardSafety(harmony);
     count += PatchOmniCrafterSightSafety(harmony);
+    count += PatchOmniCrafterDomeAndInterceptorSafety(harmony);
     count += PatchPickUpAndHaulSafety(harmony);
     count += PatchReplaceStuffSafety(harmony);
     count += PatchWorkRolesSafety(harmony);
@@ -57,6 +78,8 @@ internal static partial class ParallelHazardGuards {
   private static void ClearWorkerForeignBuffers() {
     _workerBeautyCurPawn = null;
     _workerBulkLoadUnloadFlag = false;
+    _workerOmniDomeLastMap = null;
+    _workerOmniDomeLastManager = null;
     Dictionary<MethodBase, int>? depths = _workerLoopGuardDepth;
     if (depths != null && depths.Count > 0) {
       depths.Clear();
@@ -392,6 +415,385 @@ internal static partial class ParallelHazardGuards {
     count += PatchSimulationLockOverloads(
       harmony, helper, "TryFindShootLineThrough");
     return count;
+  }
+
+  // ---- FullyAutomaticOmniCrafter dome/interceptor cache concurrency ----
+
+  private static int PatchOmniCrafterDomeAndInterceptorSafety(
+    Harmony harmony) {
+    int count = 0;
+    count += PatchOmniDomeNetworkManagerSafety(harmony);
+    count += PatchOmniInterceptorTrackerSafety(harmony);
+    return count;
+  }
+
+  private static int PatchOmniDomeNetworkManagerSafety(Harmony harmony) {
+    Type? manager = AccessTools.TypeByName(
+      "FullyAutomaticOmniCrafter.OmniForceFieldDomeNetworkManager");
+    if (manager == null) {
+      return 0;
+    }
+
+    int count = 0;
+
+    // Replace static lastMap/lastManager cache with per-worker TLS so
+    // concurrent multi-map CanHitTargetFrom postfixes stay wait-free and
+    // never observe another map's dome manager.
+    FieldInfo? lastMapField = AccessTools.Field(manager, "lastMap");
+    FieldInfo? lastManagerField = AccessTools.Field(manager, "lastManager");
+    MethodInfo? getInstance = AccessTools.Method(
+      manager, "GetInstance", new[] { typeof(Map) });
+    if (lastMapField != null &&
+        lastMapField.IsStatic &&
+        lastMapField.FieldType == typeof(Map) &&
+        lastManagerField != null &&
+        lastManagerField.IsStatic &&
+        lastManagerField.FieldType == manager &&
+        getInstance != null) {
+      _omniDomeLastMapField = lastMapField;
+      _omniDomeLastManagerField = lastManagerField;
+      _omniDomeManagerType = manager;
+      _omniDomeLastMapRef =
+        AccessTools.StaticFieldRefAccess<Map?>(lastMapField);
+      _omniDomeLastManagerGetter =
+        CreateStaticObjectFieldGetter(lastManagerField);
+      _omniDomeLastManagerSetter =
+        CreateStaticObjectFieldSetter(lastManagerField);
+      harmony.Patch(
+        getInstance,
+        transpiler: new HarmonyMethod(
+          typeof(ParallelHazardGuards),
+          nameof(TranspileOmniDomeGetInstance)));
+      count++;
+    }
+
+    // Writers acquire Level 1 -> Level 3 write lock because
+    // RebuildRegionsAndRooms calls RegionAndRoomUpdater.
+    count += PatchMethodsWrappedGuard(
+      harmony,
+      manager,
+      nameof(EnterSimAndOmniDomeWrite),
+      nameof(ExitSimAndOmniDomeWrite),
+      "Register",
+      "Deregister",
+      "RebuildNetworks",
+      "RebuildRegionsAndRooms");
+
+    FieldInfo? networksField = AccessTools.Field(manager, "networks");
+    FieldInfo? cacheField = AccessTools.Field(manager, "networkCache");
+    FieldInfo? cacheSizeField = AccessTools.Field(manager, "cacheSize");
+    MethodInfo? tryGet = AccessTools.Method(manager, "TryGetNetworkAt");
+    if (tryGet != null) {
+      if (networksField != null &&
+          cacheField != null &&
+          cacheSizeField != null &&
+          typeof(ICollection).IsAssignableFrom(networksField.FieldType) &&
+          cacheField.FieldType.IsArray &&
+          cacheSizeField.FieldType == typeof(IntVec3)) {
+        _getOmniDomeNetworks =
+          CreateTypedFieldGetter<ICollection?>(manager, networksField);
+        _getOmniDomeNetworkCache =
+          CreateTypedFieldGetter<Array?>(manager, cacheField);
+        _getOmniDomeCacheSize =
+          CreateTypedFieldGetter<IntVec3>(manager, cacheSizeField);
+        harmony.Patch(
+          tryGet,
+          prefix: new HarmonyMethod(
+            typeof(ParallelHazardGuards),
+            nameof(PrefixOmniDomeTryGetNetworkAt)) {
+            priority = Priority.First
+          },
+          finalizer: new HarmonyMethod(
+            typeof(ParallelHazardGuards),
+            nameof(ExitSimAndOmniDomeWrite)) {
+            priority = Priority.Last
+          });
+        count++;
+      } else {
+        harmony.Patch(
+          tryGet,
+          prefix: new HarmonyMethod(
+            typeof(ParallelHazardGuards),
+            nameof(EnterSimAndOmniDomeWrite)) {
+            priority = Priority.First
+          },
+          finalizer: new HarmonyMethod(
+            typeof(ParallelHazardGuards),
+            nameof(ExitSimAndOmniDomeWrite)) {
+            priority = Priority.Last
+          });
+        count++;
+      }
+    }
+
+    return count;
+  }
+
+  private static int PatchOmniInterceptorTrackerSafety(Harmony harmony) {
+    Type? tracker = AccessTools.TypeByName(
+      "FullyAutomaticOmniCrafter.OmniInterceptorTracker");
+    if (tracker == null) {
+      return 0;
+    }
+
+    int count = 0;
+
+    // Pure Level 3 leaf writers (never acquire Level 1 or Level 2 locks).
+    count += PatchMethodsWrappedGuard(
+      harmony,
+      tracker,
+      nameof(EnterOmniInterceptorWrite),
+      nameof(ExitOmniInterceptorWrite),
+      "Register",
+      "Deregister",
+      "RebuildCache");
+
+    FieldInfo? dirtyField = AccessTools.Field(tracker, "cacheDirty");
+    FieldInfo? cellCacheField = AccessTools.Field(tracker, "cellCache");
+    MethodInfo? isCellProtected = AccessTools.Method(
+      tracker, "IsCellProtectedInternal");
+    if (isCellProtected != null) {
+      if (dirtyField != null &&
+          dirtyField.FieldType == typeof(bool) &&
+          cellCacheField != null &&
+          cellCacheField.FieldType.IsArray) {
+        _getOmniIntCacheDirty =
+          CreateTypedFieldGetter<bool>(tracker, dirtyField);
+        _getOmniIntCellCache =
+          CreateTypedFieldGetter<Array?>(tracker, cellCacheField);
+        harmony.Patch(
+          isCellProtected,
+          prefix: new HarmonyMethod(
+            typeof(ParallelHazardGuards),
+            nameof(PrefixOmniInterceptorIsCellProtectedInternal)) {
+            priority = Priority.First
+          },
+          finalizer: new HarmonyMethod(
+            typeof(ParallelHazardGuards),
+            nameof(ExitOmniInterceptorLock)) {
+            priority = Priority.Last
+          });
+        count++;
+      } else {
+        harmony.Patch(
+          isCellProtected,
+          prefix: new HarmonyMethod(
+            typeof(ParallelHazardGuards),
+            nameof(EnterOmniInterceptorWrite)) {
+            priority = Priority.First
+          },
+          finalizer: new HarmonyMethod(
+            typeof(ParallelHazardGuards),
+            nameof(ExitOmniInterceptorWrite)) {
+            priority = Priority.Last
+          });
+        count++;
+      }
+    }
+
+    return count;
+  }
+
+  private static IEnumerable<CodeInstruction> TranspileOmniDomeGetInstance(
+    IEnumerable<CodeInstruction> instructions) {
+    FieldInfo mapField = _omniDomeLastMapField!;
+    FieldInfo mgrField = _omniDomeLastManagerField!;
+    Type mgrType = _omniDomeManagerType!;
+    MethodInfo getMap = HarmonyPatchHelper.RequireMethod(
+      typeof(ParallelHazardGuards), nameof(GetOmniDomeLastMap));
+    MethodInfo setMap = HarmonyPatchHelper.RequireMethod(
+      typeof(ParallelHazardGuards), nameof(SetOmniDomeLastMap));
+    MethodInfo getMgr = HarmonyPatchHelper.RequireMethod(
+      typeof(ParallelHazardGuards), nameof(GetOmniDomeLastManager));
+    MethodInfo setMgr = HarmonyPatchHelper.RequireMethod(
+      typeof(ParallelHazardGuards), nameof(SetOmniDomeLastManager));
+    foreach (CodeInstruction instr in instructions) {
+      if (instr.opcode == OpCodes.Ldsfld && Equals(instr.operand, mapField)) {
+        yield return new CodeInstruction(OpCodes.Call, getMap) {
+          labels = instr.labels,
+          blocks = instr.blocks
+        };
+        continue;
+      }
+      if (instr.opcode == OpCodes.Stsfld && Equals(instr.operand, mapField)) {
+        yield return new CodeInstruction(OpCodes.Call, setMap) {
+          labels = instr.labels,
+          blocks = instr.blocks
+        };
+        continue;
+      }
+      if (instr.opcode == OpCodes.Ldsfld && Equals(instr.operand, mgrField)) {
+        yield return new CodeInstruction(OpCodes.Call, getMgr) {
+          labels = instr.labels,
+          blocks = instr.blocks
+        };
+        yield return new CodeInstruction(OpCodes.Castclass, mgrType);
+        continue;
+      }
+      if (instr.opcode == OpCodes.Stsfld && Equals(instr.operand, mgrField)) {
+        yield return new CodeInstruction(OpCodes.Call, setMgr) {
+          labels = instr.labels,
+          blocks = instr.blocks
+        };
+        continue;
+      }
+      yield return instr;
+    }
+  }
+
+  private static Map? GetOmniDomeLastMap() =>
+    ParallelTickContext.IsWorkerThread
+      ? _workerOmniDomeLastMap
+      : _omniDomeLastMapRef!();
+
+  private static void SetOmniDomeLastMap(Map? map) {
+    if (ParallelTickContext.IsWorkerThread) {
+      _workerOmniDomeLastMap = map;
+      return;
+    }
+    _omniDomeLastMapRef!() = map;
+  }
+
+  private static object? GetOmniDomeLastManager() =>
+    ParallelTickContext.IsWorkerThread
+      ? _workerOmniDomeLastManager
+      : _omniDomeLastManagerGetter!();
+
+  private static void SetOmniDomeLastManager(object? manager) {
+    if (ParallelTickContext.IsWorkerThread) {
+      _workerOmniDomeLastManager = manager;
+      return;
+    }
+    _omniDomeLastManagerSetter!(manager);
+  }
+
+  private static void EnterSimAndOmniDomeWrite(out bool __state) =>
+    EnterLevel1AndWrite(OmniDomeLock, out __state);
+
+  private static void ExitSimAndOmniDomeWrite(bool __state) =>
+    ExitLevel1AndWrite(OmniDomeLock, __state);
+
+  private static void PrefixOmniDomeTryGetNetworkAt(
+    MapComponent? __instance,
+    out bool __state) {
+    if (!ParallelTickContext.IsWorkerThread || __instance == null) {
+      __state = false;
+      return;
+    }
+    // Wait-free fast path: RebuildNetworks swaps in freshly populated
+    // arrays, so steady-state reads require no lock once initialized.
+    ICollection? networks = _getOmniDomeNetworks!(__instance);
+    if (networks == null || networks.Count == 0) {
+      __state = false;
+      return;
+    }
+    Map? map = __instance.map;
+    Array? cache = _getOmniDomeNetworkCache!(__instance);
+    if (map != null &&
+        cache != null &&
+        _getOmniDomeCacheSize!(__instance) == map.Size) {
+      __state = false;
+      return;
+    }
+    EnterLevel1AndWrite(OmniDomeLock, out __state);
+  }
+
+  private static void EnterOmniInterceptorWrite(out bool __state) =>
+    EnterWrite(OmniInterceptorLock, out __state);
+
+  private static void ExitOmniInterceptorWrite(bool __state) =>
+    ExitWrite(OmniInterceptorLock, __state);
+
+  private static void PrefixOmniInterceptorIsCellProtectedInternal(
+    MapComponent? __instance,
+    out int __state) {
+    if (!ParallelTickContext.IsWorkerThread || __instance == null) {
+      __state = 0;
+      return;
+    }
+    Map? map = __instance.map;
+    if (map == null) {
+      __state = 0;
+      return;
+    }
+    // Acquire read lock first so concurrent shooters run in parallel;
+    // escalate to write lock (never upgrading in-place) only when dirty.
+    OmniInterceptorLock.EnterReadLock();
+    bool ready;
+    try {
+      int expectedCells = map.cellIndices.NumGridCells;
+      Array? cache = _getOmniIntCellCache!(__instance);
+      ready = !_getOmniIntCacheDirty!(__instance) &&
+        cache != null &&
+        cache.Length == expectedCells;
+    } catch {
+      OmniInterceptorLock.ExitReadLock();
+      throw;
+    }
+    if (ready) {
+      __state = 1;
+      return;
+    }
+    OmniInterceptorLock.ExitReadLock();
+    OmniInterceptorLock.EnterWriteLock();
+    __state = 2;
+  }
+
+  private static void ExitOmniInterceptorLock(int __state) {
+    if (__state == 1) {
+      OmniInterceptorLock.ExitReadLock();
+    } else if (__state == 2) {
+      OmniInterceptorLock.ExitWriteLock();
+    }
+  }
+
+  private static Func<object, TField> CreateTypedFieldGetter<TField>(
+    Type ownerType,
+    FieldInfo field) {
+    var dm = new DynamicMethod(
+      $"PE_Get_{ownerType.Name}_{field.Name}",
+      typeof(TField),
+      new[] { typeof(object) },
+      typeof(ParallelHazardGuards).Module,
+      skipVisibility: true);
+    ILGenerator il = dm.GetILGenerator();
+    il.Emit(OpCodes.Ldarg_0);
+    il.Emit(OpCodes.Castclass, ownerType);
+    il.Emit(OpCodes.Ldfld, field);
+    il.Emit(OpCodes.Ret);
+    return dm.CreateDelegate<Func<object, TField>>();
+  }
+
+  private static Func<object?> CreateStaticObjectFieldGetter(
+    FieldInfo field) {
+    var dm = new DynamicMethod(
+      $"PE_GetStatic_{field.DeclaringType?.Name}_{field.Name}",
+      typeof(object),
+      Type.EmptyTypes,
+      typeof(ParallelHazardGuards).Module,
+      skipVisibility: true);
+    ILGenerator il = dm.GetILGenerator();
+    il.Emit(OpCodes.Ldsfld, field);
+    il.Emit(OpCodes.Ret);
+    return dm.CreateDelegate<Func<object?>>();
+  }
+
+  private static Action<object?> CreateStaticObjectFieldSetter(
+    FieldInfo field) {
+    var dm = new DynamicMethod(
+      $"PE_SetStatic_{field.DeclaringType?.Name}_{field.Name}",
+      typeof(void),
+      new[] { typeof(object) },
+      typeof(ParallelHazardGuards).Module,
+      skipVisibility: true);
+    ILGenerator il = dm.GetILGenerator();
+    il.Emit(OpCodes.Ldarg_0);
+    if (field.FieldType != typeof(object)) {
+      il.Emit(OpCodes.Castclass, field.FieldType);
+    }
+    il.Emit(OpCodes.Stsfld, field);
+    il.Emit(OpCodes.Ret);
+    return dm.CreateDelegate<Action<object?>>();
   }
 
   // ---- PickUpAndHaul static scratch arrays/lists/dicts ----

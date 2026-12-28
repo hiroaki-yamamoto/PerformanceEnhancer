@@ -68,8 +68,10 @@ internal static partial class ParallelHazardGuards {
   //        DeltaLock, RegionTopologyLock (RW), ReachabilityCacheLock (RW),
   //        TickListLock, MapDrawerLock, BattleLogLock, LoopGuardReportedLock,
   //        HaulSourcesLock (RW), BillStackLock (RW),
-  //        MessagesRepeatAvoiderLock, TileTempCacheLock, per-handler
-  //        SituationalThoughtCoordinator gate, per-handler
+  //        MessagesRepeatAvoiderLock, TileTempCacheLock,
+  //        OmniDomeLock (RW; wait-free TryGetNetworkAt fast path),
+  //        OmniInterceptorLock (RW; concurrent reads via read lock),
+  //        per-handler SituationalThoughtCoordinator gate, per-handler
   //        MemoryThoughtHandler MemLock.
   private static readonly Lock SimulationLock = new();
 
@@ -100,6 +102,10 @@ internal static partial class ParallelHazardGuards {
   private static readonly ReaderWriterLockSlim PhysicalReservationLock =
     new(LockRecursionPolicy.SupportsRecursion);
   private static readonly ReaderWriterLockSlim AttackReservationLock =
+    new(LockRecursionPolicy.SupportsRecursion);
+  private static readonly ReaderWriterLockSlim OmniDomeLock =
+    new(LockRecursionPolicy.SupportsRecursion);
+  private static readonly ReaderWriterLockSlim OmniInterceptorLock =
     new(LockRecursionPolicy.SupportsRecursion);
   private static readonly Lock JobPoolLock = new();
   private static readonly Lock TickListLock = new();

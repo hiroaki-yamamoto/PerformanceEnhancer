@@ -105,6 +105,7 @@ internal static partial class ParallelHazardGuards {
   private static List<KeyValuePair<IntVec3, float>>?
     _vanillaDijkstraTmpResult;
   private static List<IntVec3>? _vanillaProjectileCheckedCells;
+  private static List<Thing>? _vanillaVerbUtilCellThingsFiltered;
   private static HashSet<Room>? _vanillaGenTempBeqRooms;
   private static List<Room>? _vanillaGenTempNeighRooms;
   private static bool _genPlaceThingListIsolated;
@@ -276,6 +277,8 @@ internal static partial class ParallelHazardGuards {
     _workerDijkstraTmpResult;
   [ThreadStatic]
   private static List<IntVec3>? _workerProjectileCheckedCells;
+  [ThreadStatic]
+  private static List<Thing>? _workerVerbUtilCellThingsFiltered;
   [ThreadStatic]
   private static HashSet<Room>? _workerGenTempBeqRooms;
   [ThreadStatic]
@@ -604,6 +607,12 @@ internal static partial class ParallelHazardGuards {
       ref _vanillaProjectileCheckedCells,
       nameof(GetProjectileCheckedCells), builder);
 
+    Type verbUtil = typeof(VerbUtility);
+    TryBindScratch<List<Thing>>(
+      verbUtil, "cellThingsFiltered",
+      ref _vanillaVerbUtilCellThingsFiltered,
+      nameof(GetVerbUtilCellThingsFiltered), builder);
+
     Type genTemp = typeof(GenTemperature);
     TryBindScratch<HashSet<Room>>(
       genTemp, "beqRooms",
@@ -849,6 +858,7 @@ internal static partial class ParallelHazardGuards {
     count += PatchScratchMethods(
       harmony,
       (typeof(Projectile), "CheckForFreeInterceptBetween", null),
+      (typeof(VerbUtility), nameof(VerbUtility.ThingsToHit), null),
       (typeof(GenTemperature),
         nameof(GenTemperature.EqualizeTemperaturesThroughBuilding), null));
     count += PatchAllScratchOverloads(
@@ -930,6 +940,7 @@ internal static partial class ParallelHazardGuards {
     ClearList(_workerDijkstraSingleNodeList);
     ClearList(_workerDijkstraTmpResult);
     ClearList(_workerProjectileCheckedCells);
+    ClearList(_workerVerbUtilCellThingsFiltered);
     ClearHashSet(_workerGenTempBeqRooms);
     ClearList(_workerGenTempNeighRooms);
     _workerGrsFormatterWorking = false;
@@ -1315,6 +1326,11 @@ internal static partial class ParallelHazardGuards {
     ParallelTickContext.IsWorkerThread
       ? (_workerProjectileCheckedCells ??= new List<IntVec3>())
       : _vanillaProjectileCheckedCells!;
+
+  private static List<Thing> GetVerbUtilCellThingsFiltered() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerVerbUtilCellThingsFiltered ??= new List<Thing>())
+      : _vanillaVerbUtilCellThingsFiltered!;
 
   private static HashSet<Room> GetGenTempBeqRooms() =>
     ParallelTickContext.IsWorkerThread

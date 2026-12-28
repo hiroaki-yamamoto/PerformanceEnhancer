@@ -127,6 +127,7 @@ public sealed partial class ParallelPawnTickModule : PatchModuleBase {
     "GenConstruct",
     "Toils_Haul",
     "Projectile",
+    "VerbUtility",
     "Building_TurretGun",
     "Plant",
     "Corpse",

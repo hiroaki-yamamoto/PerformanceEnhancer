@@ -428,7 +428,21 @@ internal static partial class ParallelHazardGuards {
     // combat attacks cannot race on verb state, caster/target stances,
     // mindState, stunner, castCompleteCallback, MVCF verb comps, or
     // mid-burst death/despawn transitions.
+    // CanHitTargetFrom stays lock-free on valid targets and uses a
+    // single-read mapIndexOrState pre-check + teardown-only finalizer so
+    // concurrent target/caster despawns cannot abort pawn ticks.
+    EnsureThingMapIndexRef();
     Type verbType = typeof(Verb);
+    count += HarmonyPatchHelper.PatchOptional(
+      harmony,
+      verbType,
+      nameof(Verb.CanHitTargetFrom),
+      new[] { typeof(IntVec3), typeof(LocalTargetInfo) },
+      typeof(ParallelHazardGuards),
+      prefix: nameof(PrefixVerbCanHitTargetFrom),
+      finalizer: nameof(FinalizerVerbCanHitTargetFrom),
+      prefixPriority: Priority.Low,
+      finalizerPriority: Priority.Last);
     count += PatchWrappedSimulationLock(
       harmony,
       verbType,
@@ -836,6 +850,102 @@ internal static partial class ParallelHazardGuards {
     !blueprint.Destroyed &&
     blueprint.Spawned &&
     blueprint.Map != null;
+
+  private static void EnsureThingMapIndexRef() {
+    if (_thingMapIndexRef != null) {
+      return;
+    }
+    FieldInfo? mapIndexField = AccessTools.Field(
+      typeof(Thing), "mapIndexOrState");
+    if (mapIndexField != null && mapIndexField.FieldType == typeof(sbyte)) {
+      _thingMapIndexRef =
+        AccessTools.FieldRefAccess<Thing, sbyte>("mapIndexOrState");
+    }
+  }
+
+  private static bool PrefixVerbCanHitTargetFrom(
+    Verb? __instance,
+    LocalTargetInfo targ,
+    ref bool __result) {
+    if (!ParallelTickContext.IsWorkerThread) {
+      return true;
+    }
+    if (!IsVerbCanHitTargetValid(__instance, targ)) {
+      __result = false;
+      return false;
+    }
+    return true;
+  }
+
+  private static Exception? FinalizerVerbCanHitTargetFrom(
+    Verb? __instance,
+    LocalTargetInfo targ,
+    Exception? __exception,
+    ref bool __result) {
+    if (!ParallelTickContext.IsWorkerThread || __exception == null) {
+      return __exception;
+    }
+    if ((__exception is NullReferenceException or
+         ArgumentOutOfRangeException) &&
+        !IsVerbCanHitTargetValid(__instance, targ)) {
+      __result = false;
+      return null;
+    }
+    return __exception;
+  }
+
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  private static bool IsVerbCanHitTargetValid(
+    Verb? verb,
+    LocalTargetInfo targ) {
+    if (verb == null ||
+        verb.verbProps == null ||
+        verb.verbProps.targetParams == null) {
+      return false;
+    }
+    Thing? caster = verb.caster;
+    if (caster == null || caster.Destroyed) {
+      return false;
+    }
+    sbyte casterMapIdx = _thingMapIndexRef != null
+      ? _thingMapIndexRef(caster)
+      : (sbyte)(caster.Spawned ? 0 : -1);
+    if (casterMapIdx < 0) {
+      return false;
+    }
+    if (caster is Pawn casterPawn) {
+      Pawn_HealthTracker? casterHealth =
+        Volatile.Read(ref casterPawn.health);
+      if (casterHealth == null ||
+          casterHealth.hediffSet == null ||
+          casterHealth.Dead ||
+          casterPawn.kindDef == null) {
+        return false;
+      }
+    }
+    if (targ.HasThing) {
+      Thing? targetThing = targ.Thing;
+      if (targetThing == null || targetThing.Destroyed) {
+        return false;
+      }
+      sbyte targetMapIdx = _thingMapIndexRef != null
+        ? _thingMapIndexRef(targetThing)
+        : (sbyte)(targetThing.Spawned ? 0 : -1);
+      if (targetMapIdx < 0 || targetMapIdx != casterMapIdx) {
+        return false;
+      }
+      if (targetThing is Pawn targetPawn) {
+        Pawn_HealthTracker? targetHealth =
+          Volatile.Read(ref targetPawn.health);
+        if (targetHealth == null ||
+            targetHealth.hediffSet == null ||
+            targetPawn.kindDef == null) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
 
   private static bool PrefixVerbTryCastNextBurstShot(
     Verb __instance,
