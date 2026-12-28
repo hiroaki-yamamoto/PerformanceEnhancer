@@ -284,33 +284,53 @@ public sealed class BeautyCellCacheModule : PatchModuleBase {
       __state.Map, __state.Position, __state.Rotation, __state.Size);
   }
 
-  private static void OnTerrainChanged(TerrainGrid __instance, IntVec3 c) =>
+  private static void OnTerrainChanged(TerrainGrid __instance, IntVec3 c) {
+    if (!_active) {
+      return;
+    }
     InvalidateCell(_terrainMapRef!(__instance), c);
+  }
 
   private static void OnTerrainReset(TerrainGrid __instance) {
+    if (!_active) {
+      return;
+    }
     Map? map = _terrainMapRef!(__instance);
-    if (_active && map != null &&
-        Grids.TryGetValue(map, out StampedFloatGrid? grid)) {
+    if (map != null && Grids.TryGetValue(map, out StampedFloatGrid? grid)) {
       grid.InvalidateAll();
     }
   }
 
-  private static void OnRoofChanged(RoofGrid __instance, IntVec3 c) =>
+  private static void OnRoofChanged(RoofGrid __instance, IntVec3 c) {
+    if (!_active) {
+      return;
+    }
     InvalidateCell(_roofMapRef!(__instance), c);
+  }
 
   private static void OnRoofRemovedIndex(RoofGrid __instance, int index) {
+    if (!_active) {
+      return;
+    }
     Map? map = _roofMapRef!(__instance);
-    if (_active && map != null &&
-        Grids.TryGetValue(map, out StampedFloatGrid? grid)) {
+    if (map != null && Grids.TryGetValue(map, out StampedFloatGrid? grid)) {
       grid.InvalidateCell(index);
     }
   }
 
   private static void OnPollutionChanged(
-    PollutionGrid __instance, IntVec3 cell) =>
+    PollutionGrid __instance, IntVec3 cell) {
+    if (!_active) {
+      return;
+    }
     InvalidateCell(_pollutionMapRef!(__instance), cell);
+  }
 
   private static void OnSlotChanged(
-    HaulDestinationManager __instance, IntVec3 c) =>
+    HaulDestinationManager __instance, IntVec3 c) {
+    if (!_active) {
+      return;
+    }
     InvalidateCell(_haulMapRef!(__instance), c);
+  }
 }

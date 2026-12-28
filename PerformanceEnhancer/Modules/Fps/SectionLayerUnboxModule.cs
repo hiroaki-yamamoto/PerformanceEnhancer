@@ -45,8 +45,12 @@ public sealed class SectionLayerUnboxModule : PatchModuleBase {
       harmony, typeof(SectionLayer_SubstructureProps), "DrawCorners", null,
       patchType, transpiler: nameof(TranspileHasFlag));
     count += HarmonyPatchHelper.PatchRequired(
-      harmony, typeof(SectionLayer_SubstructureProps), "Regenerate", null,
-      patchType, transpiler: nameof(TranspileHasFlag));
+      harmony,
+      typeof(SectionLayer_SubstructureProps),
+      nameof(SectionLayer_SubstructureProps.Regenerate),
+      null,
+      patchType,
+      transpiler: nameof(TranspileHasFlag));
 
     return PatchApplyResult.Succeeded(this, CompatDecision.Active, count);
   }

@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace PerformanceEnhancer.Core.Collections;
 
 /// <summary>
@@ -28,6 +30,7 @@ public struct RadialOffsetEnumerator {
 
   /// <summary>Gets the current offset-adjusted coordinate.</summary>
   public readonly (int X, int Z) Current {
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     get {
       (int dx, int dz) = _pattern[_index];
       return (_originX + dx, _originZ + dz);
@@ -35,6 +38,7 @@ public struct RadialOffsetEnumerator {
   }
 
   /// <summary>Advances to the next radial offset.</summary>
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
   public bool MoveNext() {
     int next = _index + 1;
     if (next >= _endIndex) {

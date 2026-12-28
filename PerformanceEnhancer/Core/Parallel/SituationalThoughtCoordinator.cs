@@ -10,8 +10,8 @@ namespace PerformanceEnhancer.Core.Parallel;
 /// lock (Level 3): callers must never invoke external callbacks,
 /// <c>ThoughtWorker</c> methods, <c>Precept</c> hooks,
 /// <c>MemoryThoughtHandler</c> mutators, or Level 1/2 locks while holding
-/// the gate. <see cref="MarkDirty"/> is completely wait-free and can safely
-/// be called while any lock is held.
+/// the gate. <see cref="MarkDirty"/> is completely wait-free/lock-free and
+/// can safely be called while any lock is held.
 /// </remarks>
 /// <typeparam name="TThought">
 /// Cached situational thought element type.
@@ -49,24 +49,30 @@ public sealed class SituationalThoughtCoordinator<TThought> {
     }
   }
 
+  private const long ClearPendingBit = 1L;
+
   private readonly Lock _gate = new();
   private MoodSnapshot? _moodSnapshot;
-  private int _moodDirtyGeneration;
-  private int _socialGeneration;
-  private int _moodClearPending;
-  private int _socialClearPending;
+  // Packed atomic states: (generation << 1) | clearPendingBit so generation
+  // bumps and pending-clear flags never tear across concurrent threads.
+  private long _moodState;
+  private long _socialState;
 
   /// <summary>Gets the current mood dirty generation.</summary>
-  public int MoodDirtyGeneration => Volatile.Read(ref _moodDirtyGeneration);
+  public int MoodDirtyGeneration =>
+    (int)(Volatile.Read(ref _moodState) >> 1);
 
   /// <summary>Gets the current social dirty generation.</summary>
-  public int SocialGeneration => Volatile.Read(ref _socialGeneration);
+  public int SocialGeneration =>
+    (int)(Volatile.Read(ref _socialState) >> 1);
 
   /// <summary>Gets whether cached mood thoughts need clearing.</summary>
-  public bool NeedsMoodFlush => Volatile.Read(ref _moodClearPending) != 0;
+  public bool NeedsMoodFlush =>
+    (Volatile.Read(ref _moodState) & ClearPendingBit) != 0;
 
   /// <summary>Gets whether cached social thoughts need clearing.</summary>
-  public bool NeedsSocialFlush => Volatile.Read(ref _socialClearPending) != 0;
+  public bool NeedsSocialFlush =>
+    (Volatile.Read(ref _socialState) & ClearPendingBit) != 0;
 
   /// <summary>
   /// Enters the pure Level 3 leaf gate protecting this handler's backing
@@ -89,14 +95,12 @@ public sealed class SituationalThoughtCoordinator<TThought> {
   /// <c>SimulationLock</c>.
   /// </summary>
   public void MarkDirty() {
-    // Clear snapshot and set pending-clear flags BEFORE bumping generations
-    // so concurrent readers/committers can never observe a new generation
-    // paired with a stale snapshot or cleared pending flag.
+    // Advance generations and set clear-pending bits atomically first so
+    // any concurrent reader or publisher immediately sees invalidation, then
+    // drop the snapshot reference to release memory.
+    AdvanceAndMarkClearPending(ref _moodState);
+    AdvanceAndMarkClearPending(ref _socialState);
     Volatile.Write(ref _moodSnapshot, null);
-    Volatile.Write(ref _moodClearPending, 1);
-    Volatile.Write(ref _socialClearPending, 1);
-    Interlocked.Increment(ref _moodDirtyGeneration);
-    Interlocked.Increment(ref _socialGeneration);
   }
 
   /// <summary>
@@ -109,10 +113,8 @@ public sealed class SituationalThoughtCoordinator<TThought> {
   /// <c>true</c> on a valid cache hit; otherwise <c>false</c>.
   /// </returns>
   public bool TryGetActiveMoodSnapshot(out List<TThought>? activeThoughts) {
-    MoodSnapshot? snap = Volatile.Read(ref _moodSnapshot);
-    if (snap != null &&
-        Volatile.Read(ref _moodClearPending) == 0 &&
-        snap.Generation == Volatile.Read(ref _moodDirtyGeneration)) {
+    MoodSnapshot? snap = TryGetValidMoodSnapshot();
+    if (snap != null) {
       activeThoughts = snap.Active;
       return true;
     }
@@ -130,10 +132,8 @@ public sealed class SituationalThoughtCoordinator<TThought> {
   /// <c>true</c> on a valid cache hit; otherwise <c>false</c>.
   /// </returns>
   public bool TryGetAllMoodSnapshot(out List<TThought>? allThoughts) {
-    MoodSnapshot? snap = Volatile.Read(ref _moodSnapshot);
-    if (snap != null &&
-        Volatile.Read(ref _moodClearPending) == 0 &&
-        snap.Generation == Volatile.Read(ref _moodDirtyGeneration)) {
+    MoodSnapshot? snap = TryGetValidMoodSnapshot();
+    if (snap != null) {
       allThoughts = snap.All;
       return true;
     }
@@ -151,22 +151,24 @@ public sealed class SituationalThoughtCoordinator<TThought> {
   }
 
   /// <summary>
-  /// Atomically consumes the pending mood-clear flag. Callers must hold the
-  /// leaf gate and clear the underlying mood cache list when this returns
-  /// <c>true</c>.
+  /// Atomically consumes the pending mood-clear flag without altering the
+  /// generation counter. Callers must hold the leaf gate and clear the
+  /// underlying mood cache list when this returns <c>true</c>.
   /// </summary>
   /// <returns><c>true</c> if a pending mood clear was consumed.</returns>
   public bool ConsumeMoodClearPending() =>
-    Interlocked.Exchange(ref _moodClearPending, 0) != 0;
+    (Interlocked.And(ref _moodState, ~ClearPendingBit) &
+      ClearPendingBit) != 0;
 
   /// <summary>
-  /// Atomically consumes the pending social-clear flag. Callers must hold
-  /// the leaf gate and clear the underlying social cache dictionary when
-  /// this returns <c>true</c>.
+  /// Atomically consumes the pending social-clear flag without altering the
+  /// generation counter. Callers must hold the leaf gate and clear the
+  /// underlying social cache dictionary when this returns <c>true</c>.
   /// </summary>
   /// <returns><c>true</c> if a pending social clear was consumed.</returns>
   public bool ConsumeSocialClearPending() =>
-    Interlocked.Exchange(ref _socialClearPending, 0) != 0;
+    (Interlocked.And(ref _socialState, ~ClearPendingBit) &
+      ClearPendingBit) != 0;
 
   /// <summary>
   /// Checks whether an out-of-lock mood evaluation captured at
@@ -178,8 +180,7 @@ public sealed class SituationalThoughtCoordinator<TThought> {
   /// </param>
   /// <returns><c>true</c> if still current; otherwise <c>false</c>.</returns>
   public bool CanCommitMood(int observedGeneration) =>
-    Volatile.Read(ref _moodClearPending) == 0 &&
-    Volatile.Read(ref _moodDirtyGeneration) == observedGeneration;
+    Volatile.Read(ref _moodState) == PackCleanState(observedGeneration);
 
   /// <summary>
   /// Attempts to publish a newly computed mood snapshot pair. Must be called
@@ -204,6 +205,10 @@ public sealed class SituationalThoughtCoordinator<TThought> {
     var snap = new MoodSnapshot(
       observedGeneration, allThoughts, activeThoughts);
     Volatile.Write(ref _moodSnapshot, snap);
+    if (!CanCommitMood(observedGeneration)) {
+      Interlocked.CompareExchange(ref _moodSnapshot, null, snap);
+      return false;
+    }
     return true;
   }
 
@@ -217,6 +222,28 @@ public sealed class SituationalThoughtCoordinator<TThought> {
   /// </param>
   /// <returns><c>true</c> if still current; otherwise <c>false</c>.</returns>
   public bool CanCommitSocial(int observedGeneration) =>
-    Volatile.Read(ref _socialClearPending) == 0 &&
-    Volatile.Read(ref _socialGeneration) == observedGeneration;
+    Volatile.Read(ref _socialState) == PackCleanState(observedGeneration);
+
+  private MoodSnapshot? TryGetValidMoodSnapshot() {
+    MoodSnapshot? snap = Volatile.Read(ref _moodSnapshot);
+    if (snap != null &&
+        Volatile.Read(ref _moodState) == PackCleanState(snap.Generation)) {
+      return snap;
+    }
+    return null;
+  }
+
+  private static long PackCleanState(int generation) =>
+    (long)generation << 1;
+
+  private static void AdvanceAndMarkClearPending(ref long state) {
+    while (true) {
+      long cur = Volatile.Read(ref state);
+      int nextGen = unchecked((int)(cur >> 1) + 1);
+      long next = ((long)nextGen << 1) | ClearPendingBit;
+      if (Interlocked.CompareExchange(ref state, next, cur) == cur) {
+        return;
+      }
+    }
+  }
 }

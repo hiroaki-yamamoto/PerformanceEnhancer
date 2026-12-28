@@ -19,6 +19,7 @@ internal sealed class ParallelWorkerPool {
     public readonly AutoResetEvent WakeEvent = new(false);
     public readonly Thread Thread;
     public long TargetGeneration;
+    public int Sleeping;
 
     public WorkerSlot(ParallelWorkerPool owner, int index) {
       Thread = new Thread(() => owner.WorkerMain(this)) {
@@ -59,10 +60,14 @@ internal sealed class ParallelWorkerPool {
     Volatile.Write(ref _remainingWorkers, workersToWake);
 
     // Wake the exact number of background workers needed for this batch.
+    // Full barrier pairs with WorkerMain's Sleeping exchange so spinning
+    // workers avoid kernel AutoResetEvent transitions without lost wakeups.
     for (int i = 0; i < workersToWake; i++) {
       WorkerSlot slot = pool[i];
-      Volatile.Write(ref slot.TargetGeneration, nextGen);
-      slot.WakeEvent.Set();
+      Interlocked.Exchange(ref slot.TargetGeneration, nextGen);
+      if (Volatile.Read(ref slot.Sleeping) != 0) {
+        slot.WakeEvent.Set();
+      }
     }
 
     try {
@@ -136,7 +141,14 @@ internal sealed class ParallelWorkerPool {
         }
         while ((target = Volatile.Read(ref slot.TargetGeneration)) ==
             seenGen) {
+          Interlocked.Exchange(ref slot.Sleeping, 1);
+          target = Volatile.Read(ref slot.TargetGeneration);
+          if (target != seenGen) {
+            Volatile.Write(ref slot.Sleeping, 0);
+            break;
+          }
           slot.WakeEvent.WaitOne();
+          Volatile.Write(ref slot.Sleeping, 0);
         }
       }
       seenGen = target;

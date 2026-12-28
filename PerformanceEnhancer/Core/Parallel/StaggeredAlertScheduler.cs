@@ -14,32 +14,36 @@ public sealed class StaggeredAlertScheduler {
   /// <summary>Vanilla frame period used by periodic alert scans.</summary>
   public const int VanillaPeriodFrames = 20;
 
-  private int _cycleCounter = -1;
-  private int _activeCategory = -1;
+  private const long CategoryMask = CategoryCount - 1;
+
+  private long _cycleCounter = -1;
 
   /// <summary>
   /// Advances the round-robin category selector for a newly allowed
-  /// throttled alert update window. Lock-free.
+  /// throttled alert update window. Wait-free.
   /// </summary>
   /// <returns>
   /// Category index in <c>[0, CategoryCount)</c> selected for this window.
   /// </returns>
   public int AdvanceCycle() {
-    int next = (int)((uint)Interlocked.Increment(ref _cycleCounter) %
-      CategoryCount);
-    Volatile.Write(ref _activeCategory, next);
-    return next;
+    long next = Interlocked.Increment(ref _cycleCounter);
+    return (int)(next & CategoryMask);
   }
 
   /// <summary>
   /// Gets the category index selected for the most recent throttled window,
   /// or <c>-1</c> if no cycle has started yet.
   /// </summary>
-  public int ActiveCategory => Volatile.Read(ref _activeCategory);
+  public int ActiveCategory {
+    get {
+      long counter = Volatile.Read(ref _cycleCounter);
+      return counter < 0 ? -1 : (int)(counter & CategoryMask);
+    }
+  }
 
   /// <summary>
   /// Determines whether <paramref name="categoryIndex"/> should run during
-  /// the current <see cref="AlertsReadout"/> update.
+  /// the current <c>AlertsReadout</c> update.
   /// </summary>
   /// <param name="categoryIndex">
   /// Periodic category index (<c>0</c>=quests, <c>1</c>=precepts,
@@ -65,13 +69,11 @@ public sealed class StaggeredAlertScheduler {
       return mod == slot;
     }
 
-    int active = Volatile.Read(ref _activeCategory);
-    return active == categoryIndex;
+    return ActiveCategory == categoryIndex;
   }
 
   /// <summary>Resets scheduler state on world or map reset.</summary>
   public void Reset() {
     Volatile.Write(ref _cycleCounter, -1);
-    Volatile.Write(ref _activeCategory, -1);
   }
 }

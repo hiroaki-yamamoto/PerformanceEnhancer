@@ -210,33 +210,13 @@ public static class ParallelPawnDispatcher {
 
     int threshold = Math.Max(2, minItemsForParallel);
     if (maxDegreeOfParallelism <= 1 || count < threshold) {
-      for (int i = 0; i < count; i++) {
-        try {
-          action(i);
-        } catch (Exception ex) {
-          if (onError != null) {
-            onError(ex);
-          } else {
-            throw;
-          }
-        }
-      }
+      RunSequentialIndexed(count, action, onError);
       return false;
     }
 
     long batchId = ParallelTickContext.TryEnterParallelPhase();
     if (batchId == 0) {
-      for (int i = 0; i < count; i++) {
-        try {
-          action(i);
-        } catch (Exception ex) {
-          if (onError != null) {
-            onError(ex);
-          } else {
-            throw;
-          }
-        }
-      }
+      RunSequentialIndexed(count, action, onError);
       return false;
     }
 
@@ -254,6 +234,23 @@ public static class ParallelPawnDispatcher {
     int drained = commitQueue.DrainAll(onError);
     ParallelTickContext.RecordDeferredDrained(drained);
     return true;
+  }
+
+  private static void RunSequentialIndexed(
+    int count,
+    Action<int> action,
+    Action<Exception>? onError) {
+    for (int i = 0; i < count; i++) {
+      try {
+        action(i);
+      } catch (Exception ex) {
+        if (onError != null) {
+          onError(ex);
+        } else {
+          throw;
+        }
+      }
+    }
   }
 
   private static void RunSequential<T>(

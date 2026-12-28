@@ -1,9 +1,11 @@
+using System.Collections.Concurrent;
+
 namespace PerformanceEnhancer.Core.Parallel;
 
 /// <summary>
 /// Coordinates task-parallel pathfinding requests for a single map
 /// <c>PathFinder</c> instance while keeping each A* execution strictly
-/// isolated on its own pooled scratch state.
+/// isolated on its own lock-free pooled scratch state.
 /// </summary>
 /// <remarks>
 /// Lock hierarchy (matches <c>ParallelHazardGuards</c> 3-level DAG):
@@ -18,11 +20,12 @@ namespace PerformanceEnhancer.Core.Parallel;
 ///   <item>
 ///     <description>
 ///       Level 3 (pure leaf locks, never acquire any other lock):
-///       <see cref="QueueLock"/>, <see cref="PoolLock"/>, and
-///       <see cref="DeltaLock"/>.
+///       <see cref="QueueLock"/> and <see cref="DeltaLock"/>.
 ///     </description>
 ///   </item>
 /// </list>
+/// Scratch buffer pooling uses a lock-free
+/// <see cref="ConcurrentStack{T}"/>.
 /// </remarks>
 /// <typeparam name="TBatch">Per-search A* scratch batch type.</typeparam>
 /// <typeparam name="TState">Per-request unique state buffer type.</typeparam>
@@ -78,19 +81,16 @@ public sealed class PathFinderTaskCoordinator<TBatch, TState, TOutput>
   public readonly Lock QueueLock = new();
 
   /// <summary>
-  /// Level 3 pure leaf lock guarding pooled scratch buffers.
-  /// </summary>
-  public readonly Lock PoolLock = new();
-
-  /// <summary>
   /// Level 3 pure leaf lock guarding incremental map cell delta lists.
   /// </summary>
   public readonly Lock DeltaLock = new();
 
-  private readonly Stack<TBatch> _batches = new();
-  private readonly Stack<TState> _states = new();
-  private readonly Stack<TOutput> _outputs = new();
-  private bool _disposed;
+  private readonly ConcurrentStack<
+    (TBatch Batch, TState State, TOutput Output)> _pool = new();
+  private Action<TBatch>? _disposeBatch;
+  private Action<TState>? _disposeState;
+  private Action<TOutput>? _disposeOutput;
+  private int _disposed;
 
   private int _activeSearches;
   private int _peakConcurrentSearches;
@@ -133,8 +133,8 @@ public sealed class PathFinderTaskCoordinator<TBatch, TState, TOutput>
     Interlocked.Read(ref _totalPoolAllocations);
 
   /// <summary>
-  /// Acquires an exclusive set of scratch buffers for one path search,
-  /// allocating missing entries outside <see cref="PoolLock"/>.
+  /// Acquires an exclusive set of scratch buffers for one path search
+  /// lock-free, allocating a new set only when the pool is empty.
   /// </summary>
   /// <param name="batchFactory">Factory for a new scratch batch.</param>
   /// <param name="stateFactory">Factory for a new unique state buffer.</param>
@@ -147,65 +147,73 @@ public sealed class PathFinderTaskCoordinator<TBatch, TState, TOutput>
     ArgumentNullException.ThrowIfNull(batchFactory);
     ArgumentNullException.ThrowIfNull(stateFactory);
     ArgumentNullException.ThrowIfNull(outputFactory);
+    ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 
-    TBatch? batch = null;
-    TState? state = null;
-    TOutput? output = null;
-
-    PoolLock.Enter();
-    try {
-      if (_batches.Count > 0) {
-        batch = _batches.Pop();
-      }
-      if (_states.Count > 0) {
-        state = _states.Pop();
-      }
-      if (_outputs.Count > 0) {
-        output = _outputs.Pop();
-      }
-    } finally {
-      PoolLock.Exit();
+    if (_pool.TryPop(out var entry)) {
+      return new SearchLease(this, entry.Batch, entry.State, entry.Output);
     }
 
-    if (batch == null) {
-      batch = batchFactory();
-      Interlocked.Increment(ref _totalPoolAllocations);
-    }
-    if (state == null) {
-      state = stateFactory();
-    }
-    if (output == null) {
-      output = outputFactory();
-    }
-
+    TBatch batch = batchFactory();
+    Interlocked.Increment(ref _totalPoolAllocations);
+    TState state = stateFactory();
+    TOutput output = outputFactory();
     return new SearchLease(this, batch, state, output);
   }
 
   /// <summary>
-  /// Returns a set of scratch buffers to the pool, or disposes them
-  /// immediately if the coordinator has already been disposed.
+  /// Acquires an exclusive set of scratch buffers lock-free while passing
+  /// <paramref name="arg"/> directly to cached static factories to avoid
+  /// per-call closure allocations on hot paths.
+  /// </summary>
+  /// <typeparam name="TArg">Factory argument type.</typeparam>
+  /// <param name="arg">
+  /// Argument forwarded to each factory on pool miss.
+  /// </param>
+  /// <param name="batchFactory">Factory for a new scratch batch.</param>
+  /// <param name="stateFactory">Factory for a new unique state buffer.</param>
+  /// <param name="outputFactory">Factory for a new output buffer.</param>
+  /// <returns>Disposable lease holding the rented buffers.</returns>
+  public SearchLease Rent<TArg>(
+    TArg arg,
+    Func<TArg, TBatch> batchFactory,
+    Func<TArg, TState> stateFactory,
+    Func<TArg, TOutput> outputFactory) {
+    ArgumentNullException.ThrowIfNull(batchFactory);
+    ArgumentNullException.ThrowIfNull(stateFactory);
+    ArgumentNullException.ThrowIfNull(outputFactory);
+    ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+
+    if (_pool.TryPop(out var entry)) {
+      return new SearchLease(this, entry.Batch, entry.State, entry.Output);
+    }
+
+    TBatch batch = batchFactory(arg);
+    Interlocked.Increment(ref _totalPoolAllocations);
+    TState state = stateFactory(arg);
+    TOutput output = outputFactory(arg);
+    return new SearchLease(this, batch, state, output);
+  }
+
+  /// <summary>
+  /// Returns a set of scratch buffers to the lock-free pool, or disposes
+  /// them immediately using any registered custom disposers if the
+  /// coordinator has already been disposed.
   /// </summary>
   /// <param name="batch">Scratch batch to return.</param>
   /// <param name="state">Unique state buffer to return.</param>
   /// <param name="output">Output buffer to return.</param>
   public void Return(TBatch batch, TState state, TOutput output) {
-    bool disposeNow;
-    PoolLock.Enter();
-    try {
-      disposeNow = _disposed;
-      if (!disposeNow) {
-        _batches.Push(batch);
-        _states.Push(state);
-        _outputs.Push(output);
-      }
-    } finally {
-      PoolLock.Exit();
+    if (Volatile.Read(ref _disposed) != 0) {
+      DisposeTuple(batch, state, output);
+      return;
     }
 
-    if (disposeNow) {
-      (batch as IDisposable)?.Dispose();
-      (state as IDisposable)?.Dispose();
-      (output as IDisposable)?.Dispose();
+    _pool.Push((batch, state, output));
+    // Dekker barrier paired with Interlocked.Exchange(_disposed, 1) in
+    // DrainAndDispose ensures late returns never leak in the pool.
+    Interlocked.MemoryBarrier();
+    if (Volatile.Read(ref _disposed) != 0) {
+      DrainPool();
     }
   }
 
@@ -256,7 +264,8 @@ public sealed class PathFinderTaskCoordinator<TBatch, TState, TOutput>
   /// <summary>
   /// Drains and disposes all pooled native buffers using the provided
   /// callbacks (useful when pooled types are boxed value types that do not
-  /// dispatch <see cref="IDisposable"/> directly).
+  /// dispatch <see cref="IDisposable"/> directly). Disposers are retained so
+  /// any late <see cref="Return"/> also frees native buffers cleanly.
   /// </summary>
   /// <param name="disposeBatch">Optional disposer for batches.</param>
   /// <param name="disposeState">Optional disposer for unique states.</param>
@@ -265,56 +274,17 @@ public sealed class PathFinderTaskCoordinator<TBatch, TState, TOutput>
     Action<TBatch>? disposeBatch = null,
     Action<TState>? disposeState = null,
     Action<TOutput>? disposeOutput = null) {
-    List<TBatch>? batches = null;
-    List<TState>? states = null;
-    List<TOutput>? outputs = null;
-
-    PoolLock.Enter();
-    try {
-      _disposed = true;
-      if (_batches.Count > 0) {
-        batches = new List<TBatch>(_batches);
-        _batches.Clear();
-      }
-      if (_states.Count > 0) {
-        states = new List<TState>(_states);
-        _states.Clear();
-      }
-      if (_outputs.Count > 0) {
-        outputs = new List<TOutput>(_outputs);
-        _outputs.Clear();
-      }
-    } finally {
-      PoolLock.Exit();
+    if (disposeBatch != null) {
+      Volatile.Write(ref _disposeBatch, disposeBatch);
     }
-
-    if (batches != null) {
-      for (int i = 0; i < batches.Count; i++) {
-        if (disposeBatch != null) {
-          disposeBatch(batches[i]);
-        } else {
-          (batches[i] as IDisposable)?.Dispose();
-        }
-      }
+    if (disposeState != null) {
+      Volatile.Write(ref _disposeState, disposeState);
     }
-    if (states != null) {
-      for (int i = 0; i < states.Count; i++) {
-        if (disposeState != null) {
-          disposeState(states[i]);
-        } else {
-          (states[i] as IDisposable)?.Dispose();
-        }
-      }
+    if (disposeOutput != null) {
+      Volatile.Write(ref _disposeOutput, disposeOutput);
     }
-    if (outputs != null) {
-      for (int i = 0; i < outputs.Count; i++) {
-        if (disposeOutput != null) {
-          disposeOutput(outputs[i]);
-        } else {
-          (outputs[i] as IDisposable)?.Dispose();
-        }
-      }
-    }
+    Interlocked.Exchange(ref _disposed, 1);
+    DrainPool();
   }
 
   /// <summary>
@@ -323,5 +293,34 @@ public sealed class PathFinderTaskCoordinator<TBatch, TState, TOutput>
   public void Dispose() {
     DrainAndDispose();
     DataLock.Dispose();
+  }
+
+  private void DrainPool() {
+    while (_pool.TryPop(out var entry)) {
+      DisposeTuple(entry.Batch, entry.State, entry.Output);
+    }
+  }
+
+  private void DisposeTuple(TBatch batch, TState state, TOutput output) {
+    Action<TBatch>? db = Volatile.Read(ref _disposeBatch);
+    if (db != null) {
+      db(batch);
+    } else {
+      (batch as IDisposable)?.Dispose();
+    }
+
+    Action<TState>? ds = Volatile.Read(ref _disposeState);
+    if (ds != null) {
+      ds(state);
+    } else {
+      (state as IDisposable)?.Dispose();
+    }
+
+    Action<TOutput>? dout = Volatile.Read(ref _disposeOutput);
+    if (dout != null) {
+      dout(output);
+    } else {
+      (output as IDisposable)?.Dispose();
+    }
   }
 }

@@ -29,7 +29,9 @@ public static class XmlCacheManifest {
         AppendString(hash, entry ?? string.Empty);
       }
     }
-    return Convert.ToHexStringLower(hash.GetHashAndReset());
+    Span<byte> digest = stackalloc byte[32];
+    hash.GetHashAndReset(digest);
+    return Convert.ToHexStringLower(digest);
   }
 
   /// <summary>
@@ -64,21 +66,20 @@ public static class XmlCacheManifest {
   }
 
   private static void AppendString(IncrementalHash hash, string value) {
-    ReadOnlySpan<byte> separator = [0x00];
     int maxBytes = Encoding.UTF8.GetMaxByteCount(value.Length);
-    if (maxBytes <= StackBufferLimit) {
+    if (maxBytes < StackBufferLimit) {
       Span<byte> stackBuf = stackalloc byte[StackBufferLimit];
       int written = Encoding.UTF8.GetBytes(value.AsSpan(), stackBuf);
-      hash.AppendData(stackBuf[..written]);
-      hash.AppendData(separator);
+      stackBuf[written] = 0x00;
+      hash.AppendData(stackBuf[..(written + 1)]);
       return;
     }
 
-    byte[] rented = ArrayPool<byte>.Shared.Rent(maxBytes);
+    byte[] rented = ArrayPool<byte>.Shared.Rent(maxBytes + 1);
     try {
       int written = Encoding.UTF8.GetBytes(value.AsSpan(), rented);
-      hash.AppendData(rented.AsSpan(0, written));
-      hash.AppendData(separator);
+      rented[written] = 0x00;
+      hash.AppendData(rented.AsSpan(0, written + 1));
     } finally {
       ArrayPool<byte>.Shared.Return(rented);
     }

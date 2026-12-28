@@ -27,6 +27,7 @@ public sealed class BoundedLruCache<TKey, TValue> where TKey : notnull {
   private readonly Lock _gate = new();
   private Node[] _nodes;
   private int _allocated;
+  private int _count;
   private int _head = None;
   private int _tail = None;
 
@@ -51,15 +52,9 @@ public sealed class BoundedLruCache<TKey, TValue> where TKey : notnull {
   public int Capacity => _capacity;
 
   /// <summary>
-  /// Gets the current number of stored entries.
+  /// Gets the current number of stored entries. Wait-free.
   /// </summary>
-  public int Count {
-    get {
-      lock (_gate) {
-        return _map.Count;
-      }
-    }
-  }
+  public int Count => Volatile.Read(ref _count);
 
   /// <summary>
   /// Attempts to look up a value and promotes the entry to most-recently-used.
@@ -107,6 +102,7 @@ public sealed class BoundedLruCache<TKey, TValue> where TKey : notnull {
           Next = None
         };
         AttachFront(newSlot);
+        Volatile.Write(ref _count, _map.Count);
         return;
       }
 
@@ -137,6 +133,7 @@ public sealed class BoundedLruCache<TKey, TValue> where TKey : notnull {
       };
       AttachFront(slot);
       _map[key] = slot;
+      Volatile.Write(ref _count, _map.Count);
     }
   }
 
@@ -152,6 +149,7 @@ public sealed class BoundedLruCache<TKey, TValue> where TKey : notnull {
       _allocated = 0;
       _head = None;
       _tail = None;
+      Volatile.Write(ref _count, 0);
     }
   }
 

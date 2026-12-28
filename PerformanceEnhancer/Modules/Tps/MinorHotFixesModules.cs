@@ -278,7 +278,15 @@ public sealed class HungryPawnTickCacheModule : PatchModuleBase {
       return;
     }
     Thing[] snap;
-    if (result is IReadOnlyList<Thing> readOnlyList) {
+    if (result is List<Thing> rawList) {
+      int count = rawList.Count;
+      if (count == 0) {
+        snap = Array.Empty<Thing>();
+      } else {
+        snap = new Thing[count];
+        rawList.CopyTo(snap, 0);
+      }
+    } else if (result is IReadOnlyList<Thing> readOnlyList) {
       int count = readOnlyList.Count;
       if (count == 0) {
         snap = Array.Empty<Thing>();

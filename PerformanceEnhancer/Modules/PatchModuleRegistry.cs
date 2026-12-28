@@ -18,6 +18,7 @@ public sealed class PatchModuleRegistry {
     FrozenDictionary<string, PatchApplyResult>.Empty;
   private PatchApplyResult[] _resultsSnapshot =
     Array.Empty<PatchApplyResult>();
+  private IPatchModule[] _modulesSnapshot = Array.Empty<IPatchModule>();
 
   /// <summary>
   /// Registers a module before startup initialization runs.
@@ -26,6 +27,7 @@ public sealed class PatchModuleRegistry {
     ArgumentNullException.ThrowIfNull(module);
     lock (_gate) {
       _modules.Add(module);
+      Volatile.Write(ref _modulesSnapshot, _modules.ToArray());
     }
   }
 
@@ -77,13 +79,11 @@ public sealed class PatchModuleRegistry {
   }
 
   /// <summary>
-  /// Clears caches across every registered module on map/world reset.
+  /// Clears caches across every registered module on map/world reset without
+  /// locking or heap allocations.
   /// </summary>
   public void ResetAllCaches() {
-    IPatchModule[] snapshot;
-    lock (_gate) {
-      snapshot = _modules.ToArray();
-    }
+    IPatchModule[] snapshot = Volatile.Read(ref _modulesSnapshot);
     for (int i = 0; i < snapshot.Length; i++) {
       try {
         snapshot[i].OnWorldOrMapReset();

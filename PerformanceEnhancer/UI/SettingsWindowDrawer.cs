@@ -301,6 +301,7 @@ public sealed class SettingsWindowDrawer {
       ref s.EnableParallelPawnTicks, registry);
     if (s.EnableParallelPawnTicks) {
       int maxCores = SettingsDefaults.MaxParallelPawnTickCores;
+      int prevCores = s.ParallelPawnTickCores;
       s.ParallelPawnTickCores = SettingsDefaults.ClampParallelPawnTickCores(
         s.ParallelPawnTickCores, maxCores);
       string coresLabel = "PE_ParallelPawnTickCores".Translate(
@@ -316,6 +317,10 @@ public sealed class SettingsWindowDrawer {
       } else {
         listing.Label(coresLabel);
       }
+      if (s.ParallelPawnTickCores != prevCores) {
+        ParallelPawnTickModule.SetMaxDegreeOfParallelism(
+          s.ParallelPawnTickCores);
+      }
       Text.Font = GameFont.Tiny;
       listing.Label("PE_ParallelPawnTickCores_Tip".Translate());
       listing.Gap(6f);
@@ -328,8 +333,6 @@ public sealed class SettingsWindowDrawer {
           ParallelTickContext.TotalDeferredActions,
           ParallelTickContext.TotalErrors));
       Text.Font = GameFont.Small;
-      ParallelPawnTickModule.SetMaxDegreeOfParallelism(
-        s.ParallelPawnTickCores);
     }
   }
 

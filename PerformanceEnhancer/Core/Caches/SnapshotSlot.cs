@@ -39,13 +39,17 @@ public sealed class SnapshotSlot<TSnapshot> where TSnapshot : class {
   /// <param name="snapshot">Immutable snapshot instance.</param>
   public void Set(long version, TSnapshot snapshot) {
     ArgumentNullException.ThrowIfNull(snapshot);
+    Envelope? cur = Volatile.Read(ref _current);
+    if (cur != null && cur.Version > version) {
+      return;
+    }
     var next = new Envelope(snapshot, version);
     while (true) {
-      Envelope? cur = Volatile.Read(ref _current);
-      if (cur != null && cur.Version > version) {
+      if (Interlocked.CompareExchange(ref _current, next, cur) == cur) {
         return;
       }
-      if (Interlocked.CompareExchange(ref _current, next, cur) == cur) {
+      cur = Volatile.Read(ref _current);
+      if (cur != null && cur.Version > version) {
         return;
       }
     }

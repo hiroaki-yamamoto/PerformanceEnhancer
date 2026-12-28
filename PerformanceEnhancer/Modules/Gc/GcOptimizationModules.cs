@@ -1,8 +1,10 @@
+using System.Collections.Concurrent;
 using System.Text;
 using HarmonyLib;
 using PerformanceEnhancer.Core.Caches;
 using PerformanceEnhancer.Core.Compat;
 using PerformanceEnhancer.Core.Diagnostics;
+using PerformanceEnhancer.Core.Lifecycle;
 using PerformanceEnhancer.Core.Settings;
 using PerformanceEnhancer.Settings;
 using Verse;
@@ -114,11 +116,14 @@ public sealed class ZeroAllocRadialModule : PatchModuleBase {
 public sealed class TextAndGrammarCacheModule : PatchModuleBase {
   public const string ModuleId = "OPT-GC-03";
 
+  private readonly record struct ResolveState(bool LockHeld, long Version);
+
   private static readonly BoundedLruCache<string, string> ResolveCache =
     new(SettingsDefaults.ColoredTextCacheCapacity, StringComparer.Ordinal);
   private static readonly Lock ResolveGate = new();
-  private static readonly BoundedLruCache<string, Type?> GenericTypeCache =
-    new(SettingsDefaults.ColoredTextCacheCapacity, StringComparer.Ordinal);
+  private static readonly GenerationCounter ResolveVersion = new();
+  private static readonly ConcurrentDictionary<string, Type?> GenericTypeCache
+    = new(StringComparer.Ordinal);
 
   private static volatile bool _active;
 
@@ -173,30 +178,32 @@ public sealed class TextAndGrammarCacheModule : PatchModuleBase {
 
   /// <inheritdoc />
   public override void OnWorldOrMapReset() {
+    ResolveVersion.Advance();
     ResolveCache.Clear();
   }
 
   private static void OnClearCache() {
+    ResolveVersion.Advance();
     ResolveCache.Clear();
   }
 
   private static bool PrefixResolve(
     TaggedString taggedStr,
     ref string __result,
-    ref bool __state) {
+    ref ResolveState __state) {
     if (!_active) {
-      __state = false;
+      __state = default;
       return true;
     }
     string? raw = taggedStr.RawText;
     if (string.IsNullOrEmpty(raw)) {
       __result = raw!;
-      __state = false;
+      __state = default;
       return false;
     }
     if (ResolveCache.TryGet(raw, out string cached)) {
       __result = cached;
-      __state = false;
+      __state = default;
       ModuleDiagnostics.RecordHit(ModuleId);
       return false;
     }
@@ -204,11 +211,11 @@ public sealed class TextAndGrammarCacheModule : PatchModuleBase {
     if (ResolveCache.TryGet(raw, out string cachedAfterLock)) {
       ResolveGate.Exit();
       __result = cachedAfterLock;
-      __state = false;
+      __state = default;
       ModuleDiagnostics.RecordHit(ModuleId);
       return false;
     }
-    __state = true;
+    __state = new ResolveState(true, ResolveVersion.Current);
     ModuleDiagnostics.RecordMiss(ModuleId);
     return true;
   }
@@ -216,8 +223,8 @@ public sealed class TextAndGrammarCacheModule : PatchModuleBase {
   private static void PostfixResolve(
     TaggedString taggedStr,
     string __result,
-    bool __state) {
-    if (!__state) {
+    ResolveState __state) {
+    if (!__state.LockHeld || ResolveVersion.Current != __state.Version) {
       return;
     }
     string? raw = taggedStr.RawText;
@@ -226,8 +233,8 @@ public sealed class TextAndGrammarCacheModule : PatchModuleBase {
     }
   }
 
-  private static void FinalizerResolve(bool __state) {
-    if (__state) {
+  private static void FinalizerResolve(ResolveState __state) {
+    if (__state.LockHeld) {
       ResolveGate.Exit();
     }
   }
@@ -241,7 +248,7 @@ public sealed class TextAndGrammarCacheModule : PatchModuleBase {
       __state = false;
       return true;
     }
-    if (GenericTypeCache.TryGet(typeName, out Type? cached)) {
+    if (GenericTypeCache.TryGetValue(typeName, out Type? cached)) {
       type = cached;
       __result = cached != null;
       __state = false;
@@ -261,7 +268,9 @@ public sealed class TextAndGrammarCacheModule : PatchModuleBase {
     if (!__state || string.IsNullOrEmpty(typeName)) {
       return;
     }
-    GenericTypeCache.Set(typeName, __result ? type : null);
+    if (GenericTypeCache.Count < SettingsDefaults.ColoredTextCacheCapacity) {
+      GenericTypeCache.TryAdd(typeName, __result ? type : null);
+    }
   }
 }
 

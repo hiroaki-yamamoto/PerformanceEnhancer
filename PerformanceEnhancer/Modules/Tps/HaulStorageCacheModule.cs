@@ -95,7 +95,7 @@ public sealed class HaulStorageCacheModule : PatchModuleBase {
 
     Type storage = typeof(StorageSettings);
     count += HarmonyPatchHelper.PatchRequired(
-      harmony, storage, "set_Priority",
+      harmony, storage, $"set_{nameof(StorageSettings.Priority)}",
       new[] { typeof(StoragePriority) }, patch,
       postfix: nameof(InvalidateAllMaps));
     count += HarmonyPatchHelper.PatchRequired(

@@ -65,6 +65,9 @@ public sealed class JobTickGate {
     int threadId,
     Action<Action>? enqueueFallback = null,
     Action<Exception>? onError = null) {
+    if (Volatile.Read(ref _activeThreadId) != threadId || _activeDepth <= 0) {
+      return;
+    }
     if (_activeDepth > 1) {
       _activeDepth--;
       return;
@@ -121,8 +124,12 @@ public sealed class JobTickGate {
     // Full barrier between Enqueue and re-reading _activeThreadId (Dekker
     // handoff) so no deferred operation can be orphaned.
     Interlocked.MemoryBarrier();
-    if (Volatile.Read(ref _activeThreadId) == 0 && enqueueFallback != null) {
-      enqueueFallback(() => DrainPending(null));
+    if (Volatile.Read(ref _activeThreadId) == 0) {
+      if (enqueueFallback != null) {
+        enqueueFallback(() => DrainPending(null));
+      } else {
+        DrainPending(null);
+      }
     }
     return true;
   }
@@ -134,7 +141,8 @@ public sealed class JobTickGate {
   /// <param name="threadId">Calling managed thread identifier.</param>
   public void EnterMutation(int threadId) {
     if (_mutatingDepth == 0) {
-      Volatile.Write(ref _mutatingThreadId, threadId);
+      // Full barrier pairs with TryEnterTick's CAS + read on weak models.
+      Interlocked.Exchange(ref _mutatingThreadId, threadId);
     }
     _mutatingDepth++;
   }
@@ -149,7 +157,7 @@ public sealed class JobTickGate {
     }
     _mutatingDepth--;
     if (_mutatingDepth == 0) {
-      Volatile.Write(ref _mutatingThreadId, 0);
+      Interlocked.Exchange(ref _mutatingThreadId, 0);
     }
   }
 

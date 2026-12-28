@@ -58,6 +58,9 @@ internal static partial class ParallelHazardGuards {
   private const int SocialExpireAfterTicks = 300;
   private const int MaxThoughtOptimisticAttempts = 2;
 
+  private static readonly List<Thought_Situational> EmptySituationalList =
+    new(0);
+
   private readonly struct ThoughtEval {
     public readonly Thought_Situational Thought;
     public readonly ThoughtState State;
@@ -421,17 +424,8 @@ internal static partial class ParallelHazardGuards {
   private static Func<TInstance, TResult> EmitFieldGetter<TInstance, TResult>(
     FieldInfo field,
     string name) {
-    var dm = new DynamicMethod(
-      name,
-      typeof(TResult),
-      new[] { typeof(TInstance) },
-      typeof(ParallelHazardGuards),
-      skipVisibility: true);
-    ILGenerator il = dm.GetILGenerator();
-    il.Emit(OpCodes.Ldarg_0);
-    il.Emit(OpCodes.Ldfld, field);
-    il.Emit(OpCodes.Ret);
-    return dm.CreateDelegate<Func<TInstance, TResult>>();
+    _ = name;
+    return CreateFieldGetter<TInstance, TResult>(field);
   }
 
   private static Func<object> EmitCtorDelegate(
@@ -453,18 +447,9 @@ internal static partial class ParallelHazardGuards {
     Type ownerType,
     FieldInfo field,
     string name) {
-    var dm = new DynamicMethod(
-      name,
-      typeof(TField),
-      new[] { typeof(object) },
-      typeof(ParallelHazardGuards),
-      skipVisibility: true);
-    ILGenerator il = dm.GetILGenerator();
-    il.Emit(OpCodes.Ldarg_0);
-    il.Emit(OpCodes.Castclass, ownerType);
-    il.Emit(OpCodes.Ldfld, field);
-    il.Emit(OpCodes.Ret);
-    return dm.CreateDelegate<Func<object, TField>>();
+    _ = ownerType;
+    _ = name;
+    return CreateFieldGetter<object, TField>(field);
   }
 
   private static Action<object, TField> EmitBoxedFieldSetter<TField>(
@@ -772,7 +757,7 @@ internal static partial class ParallelHazardGuards {
         observedGen = coord.MoodDirtyGeneration;
         List<Thought_Situational> live = _sitCachedRef!(handler);
         existing = live.Count == 0
-          ? new List<Thought_Situational>(0)
+          ? EmptySituationalList
           : new List<Thought_Situational>(live);
       } finally {
         coord.ExitGate();
@@ -1872,37 +1857,32 @@ internal static partial class ParallelHazardGuards {
     return false;
   }
 
-  private static bool PrefixRemoveMemoriesOfDefWhereOtherPawnIsLeaf(
-    MemoryThoughtHandler? __instance,
-    ThoughtDef def,
-    Pawn otherPawn) {
-    if (!ParallelTickContext.IsWorkerThread || __instance == null) {
-      return true;
-    }
-
+  private static void CowRemoveMemoriesWhere<TState>(
+    MemoryThoughtHandler handler,
+    TState state,
+    Func<Thought_Memory, TState, bool> match) {
     List<Thought_Memory> snap =
-      Volatile.Read(ref _memMemoriesRef!(__instance));
+      Volatile.Read(ref _memMemoriesRef!(handler));
     bool anyMatch = false;
     for (int i = 0; i < snap.Count; i++) {
-      Thought_Memory mem = snap[i];
-      if (mem.def == def && mem.otherPawn == otherPawn) {
+      if (match(snap[i], state)) {
         anyMatch = true;
         break;
       }
     }
     if (!anyMatch) {
-      return false;
+      return;
     }
 
-    Lock gate = MemoryLocks.GetOrCreateValue(__instance);
+    Lock gate = MemoryLocks.GetOrCreateValue(handler);
     gate.Enter();
     try {
       List<Thought_Memory> current =
-        Volatile.Read(ref _memMemoriesRef!(__instance));
+        Volatile.Read(ref _memMemoriesRef!(handler));
       List<Thought_Memory>? next = null;
       for (int i = 0; i < current.Count; i++) {
         Thought_Memory mem = current[i];
-        if (mem.def == def && mem.otherPawn == otherPawn) {
+        if (match(mem, state)) {
           if (next == null) {
             next = new List<Thought_Memory>(current.Count - 1);
             for (int j = 0; j < i; j++) {
@@ -1914,11 +1894,24 @@ internal static partial class ParallelHazardGuards {
         }
       }
       if (next != null) {
-        Volatile.Write(ref _memMemoriesRef(__instance), next);
+        Volatile.Write(ref _memMemoriesRef(handler), next);
       }
     } finally {
       gate.Exit();
     }
+  }
+
+  private static bool PrefixRemoveMemoriesOfDefWhereOtherPawnIsLeaf(
+    MemoryThoughtHandler? __instance,
+    ThoughtDef def,
+    Pawn otherPawn) {
+    if (!ParallelTickContext.IsWorkerThread || __instance == null) {
+      return true;
+    }
+    CowRemoveMemoriesWhere(
+      __instance,
+      (def, otherPawn),
+      static (mem, s) => mem.def == s.def && mem.otherPawn == s.otherPawn);
     return false;
   }
 
@@ -1928,45 +1921,10 @@ internal static partial class ParallelHazardGuards {
     if (!ParallelTickContext.IsWorkerThread || __instance == null) {
       return true;
     }
-
-    List<Thought_Memory> snap =
-      Volatile.Read(ref _memMemoriesRef!(__instance));
-    bool anyMatch = false;
-    for (int i = 0; i < snap.Count; i++) {
-      if (snap[i].otherPawn == otherPawn) {
-        anyMatch = true;
-        break;
-      }
-    }
-    if (!anyMatch) {
-      return false;
-    }
-
-    Lock gate = MemoryLocks.GetOrCreateValue(__instance);
-    gate.Enter();
-    try {
-      List<Thought_Memory> current =
-        Volatile.Read(ref _memMemoriesRef!(__instance));
-      List<Thought_Memory>? next = null;
-      for (int i = 0; i < current.Count; i++) {
-        Thought_Memory mem = current[i];
-        if (mem.otherPawn == otherPawn) {
-          if (next == null) {
-            next = new List<Thought_Memory>(current.Count - 1);
-            for (int j = 0; j < i; j++) {
-              next.Add(current[j]);
-            }
-          }
-        } else {
-          next?.Add(mem);
-        }
-      }
-      if (next != null) {
-        Volatile.Write(ref _memMemoriesRef(__instance), next);
-      }
-    } finally {
-      gate.Exit();
-    }
+    CowRemoveMemoriesWhere(
+      __instance,
+      otherPawn,
+      static (mem, other) => mem.otherPawn == other);
     return false;
   }
 
@@ -1977,49 +1935,13 @@ internal static partial class ParallelHazardGuards {
       return true;
     }
     if (!def.IsMemory) {
-      Log.Warning(
-        def + " is not a memory thought.");
+      Log.Warning(def + " is not a memory thought.");
       return false;
     }
-
-    List<Thought_Memory> snap =
-      Volatile.Read(ref _memMemoriesRef!(__instance));
-    bool anyMatch = false;
-    for (int i = 0; i < snap.Count; i++) {
-      if (snap[i].def == def) {
-        anyMatch = true;
-        break;
-      }
-    }
-    if (!anyMatch) {
-      return false;
-    }
-
-    Lock gate = MemoryLocks.GetOrCreateValue(__instance);
-    gate.Enter();
-    try {
-      List<Thought_Memory> current =
-        Volatile.Read(ref _memMemoriesRef!(__instance));
-      List<Thought_Memory>? next = null;
-      for (int i = 0; i < current.Count; i++) {
-        Thought_Memory mem = current[i];
-        if (mem.def == def) {
-          if (next == null) {
-            next = new List<Thought_Memory>(current.Count - 1);
-            for (int j = 0; j < i; j++) {
-              next.Add(current[j]);
-            }
-          }
-        } else {
-          next?.Add(mem);
-        }
-      }
-      if (next != null) {
-        Volatile.Write(ref _memMemoriesRef(__instance), next);
-      }
-    } finally {
-      gate.Exit();
-    }
+    CowRemoveMemoriesWhere(
+      __instance,
+      def,
+      static (mem, targetDef) => mem.def == targetDef);
     return false;
   }
 
@@ -2031,8 +1953,7 @@ internal static partial class ParallelHazardGuards {
       return true;
     }
     if (!def.IsMemory) {
-      Log.Warning(
-        def + " is not a memory thought.");
+      Log.Warning(def + " is not a memory thought.");
       return false;
     }
 
@@ -2051,31 +1972,10 @@ internal static partial class ParallelHazardGuards {
       return false;
     }
 
-    Lock gate = MemoryLocks.GetOrCreateValue(__instance);
-    gate.Enter();
-    try {
-      List<Thought_Memory> current =
-        Volatile.Read(ref _memMemoriesRef!(__instance));
-      List<Thought_Memory>? next = null;
-      for (int i = 0; i < current.Count; i++) {
-        Thought_Memory mem = current[i];
-        if (ContainsMemoryReference(toRemove, mem)) {
-          if (next == null) {
-            next = new List<Thought_Memory>(current.Count - 1);
-            for (int j = 0; j < i; j++) {
-              next.Add(current[j]);
-            }
-          }
-        } else {
-          next?.Add(mem);
-        }
-      }
-      if (next != null) {
-        Volatile.Write(ref _memMemoriesRef(__instance), next);
-      }
-    } finally {
-      gate.Exit();
-    }
+    CowRemoveMemoriesWhere(
+      __instance,
+      toRemove,
+      static (mem, targets) => ContainsMemoryReference(targets, mem));
     return false;
   }
 

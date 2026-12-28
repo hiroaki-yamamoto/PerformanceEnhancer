@@ -157,4 +157,19 @@ public sealed class JobTickGateTests {
     Assert.True(gate.TryEnterTick(other));
     gate.ExitTick(other);
   }
+
+  [Fact]
+  public void ExitTickIgnoresNonOwnerThread() {
+    var gate = new JobTickGate();
+    const int owner = 1;
+    const int intruder = 2;
+
+    Assert.True(gate.TryEnterTick(owner));
+    gate.ExitTick(intruder);
+    Assert.False(gate.TryEnterTick(intruder));
+
+    gate.ExitTick(owner);
+    Assert.True(gate.TryEnterTick(intruder));
+    gate.ExitTick(intruder);
+  }
 }

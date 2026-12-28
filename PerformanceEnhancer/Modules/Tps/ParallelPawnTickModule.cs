@@ -134,7 +134,6 @@ public sealed partial class ParallelPawnTickModule : PatchModuleBase {
     "VerbUtility",
     "Building_TurretGun",
     "Plant",
-    "Corpse",
     "GenTemperature",
     "MessagesRepeatAvoider",
     "TileTemperaturesComp",

@@ -196,7 +196,28 @@ public sealed partial class ParallelPawnTickModule {
     }
   }
 
-  private static bool PrefixMapTemperatureTick(MapTemperature __instance) {
+  private static bool PrefixMapTemperatureTick(MapTemperature __instance) =>
+    TryDispatchMultiMapPass(
+      __instance,
+      ref _mapTempBatchAttempted,
+      TickedMapTemps,
+      static m => m.mapTemperature,
+      TickMapTempAction);
+
+  private static bool PrefixGasGridTick(GasGrid __instance) =>
+    TryDispatchMultiMapPass(
+      __instance,
+      ref _gasGridBatchAttempted,
+      TickedGasGrids,
+      static m => m.gasGrid,
+      TickGasGridAction);
+
+  private static bool TryDispatchMultiMapPass<TComponent>(
+    TComponent instance,
+    ref int batchAttempted,
+    HashSet<TComponent> tickedSet,
+    Func<Map, TComponent?> componentSelector,
+    Action<Map> tickAction) where TComponent : class {
     if (!_active || ParallelTickContext.IsWorkerThread) {
       return true;
     }
@@ -204,8 +225,8 @@ public sealed partial class ParallelPawnTickModule {
     if (maxCores <= 1) {
       return true;
     }
-    if (Volatile.Read(ref _mapTempBatchAttempted) != 0) {
-      return !TickedMapTemps.Contains(__instance);
+    if (Volatile.Read(ref batchAttempted) != 0) {
+      return !tickedSet.Contains(instance);
     }
     List<Map>? maps = Find.Maps;
     if (maps == null ||
@@ -214,19 +235,20 @@ public sealed partial class ParallelPawnTickModule {
       return true;
     }
 
-    Volatile.Write(ref _mapTempBatchAttempted, 1);
+    Volatile.Write(ref batchAttempted, 1);
     List<Map> snapshot = ThreadStaticLists<Map>.Rent();
     try {
       int mapCount = maps.Count;
       for (int i = 0; i < mapCount; i++) {
         Map? map = maps[i];
-        if (map?.mapTemperature != null) {
+        TComponent? comp = map != null ? componentSelector(map) : null;
+        if (map != null && comp != null) {
           snapshot.Add(map);
-          TickedMapTemps.Add(map.mapTemperature);
+          tickedSet.Add(comp);
         }
       }
       if (snapshot.Count < 2) {
-        TickedMapTemps.Clear();
+        tickedSet.Clear();
         return true;
       }
       int tick = Find.TickManager?.TicksGame ?? 0;
@@ -235,60 +257,11 @@ public sealed partial class ParallelPawnTickModule {
         tick,
         maxCores,
         MapIdSelector,
-        TickMapTempAction,
+        tickAction,
         CommitQueue,
         LogDeferredError,
         minItemsForParallel: 2);
-      return !TickedMapTemps.Contains(__instance);
-    } finally {
-      ThreadStaticLists<Map>.Return(snapshot);
-    }
-  }
-
-  private static bool PrefixGasGridTick(GasGrid __instance) {
-    if (!_active || ParallelTickContext.IsWorkerThread) {
-      return true;
-    }
-    int maxCores = MaxDegreeOfParallelism;
-    if (maxCores <= 1) {
-      return true;
-    }
-    if (Volatile.Read(ref _gasGridBatchAttempted) != 0) {
-      return !TickedGasGrids.Contains(__instance);
-    }
-    List<Map>? maps = Find.Maps;
-    if (maps == null ||
-        maps.Count < 2 ||
-        ParallelTickContext.InParallelPhase) {
-      return true;
-    }
-
-    Volatile.Write(ref _gasGridBatchAttempted, 1);
-    List<Map> snapshot = ThreadStaticLists<Map>.Rent();
-    try {
-      int mapCount = maps.Count;
-      for (int i = 0; i < mapCount; i++) {
-        Map? map = maps[i];
-        if (map?.gasGrid != null) {
-          snapshot.Add(map);
-          TickedGasGrids.Add(map.gasGrid);
-        }
-      }
-      if (snapshot.Count < 2) {
-        TickedGasGrids.Clear();
-        return true;
-      }
-      int tick = Find.TickManager?.TicksGame ?? 0;
-      ParallelPawnDispatcher.Dispatch(
-        snapshot,
-        tick,
-        maxCores,
-        MapIdSelector,
-        TickGasGridAction,
-        CommitQueue,
-        LogDeferredError,
-        minItemsForParallel: 2);
-      return !TickedGasGrids.Contains(__instance);
+      return !tickedSet.Contains(instance);
     } finally {
       ThreadStaticLists<Map>.Return(snapshot);
     }

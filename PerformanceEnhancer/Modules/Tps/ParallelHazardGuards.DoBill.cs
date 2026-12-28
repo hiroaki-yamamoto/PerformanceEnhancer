@@ -41,7 +41,7 @@ internal static partial class ParallelHazardGuards {
   private static List<Thing>? _vanillaDoBillNewRelevantThings;
   private static List<Thing>? _vanillaDoBillTmpMedicine;
   private static object? _vanillaDoBillAvailableCounts;
-  private static Type? _doBillDefCountListType;
+  private static Func<object>? _createDoBillAvailableCounts;
   private static FieldInfo? _doBillAvailableCountsField;
   private static FieldInfo? _doBillChosenIngThingsField;
   private static Action<object>? _clearDoBillAvailableCounts;
@@ -230,12 +230,14 @@ internal static partial class ParallelHazardGuards {
     Type defCountType = availField.FieldType;
     MethodInfo? clearMethod = AccessTools.Method(
       defCountType, "Clear", Type.EmptyTypes);
-    if (clearMethod == null ||
-        AccessTools.Constructor(defCountType, Type.EmptyTypes) == null) {
+    ConstructorInfo? ctor = AccessTools.Constructor(
+      defCountType, Type.EmptyTypes);
+    if (clearMethod == null || ctor == null) {
       return false;
     }
     _doBillAvailableCountsField = availField;
-    _doBillDefCountListType = defCountType;
+    _createDoBillAvailableCounts = EmitCtorDelegate(
+      ctor, "PE_NewDoBillDefCountList");
     _vanillaDoBillAvailableCounts = availVanilla;
     _clearDoBillAvailableCounts = CompileClearAction(
       defCountType, clearMethod);
@@ -352,7 +354,7 @@ internal static partial class ParallelHazardGuards {
     FrozenDictionary<FieldInfo, MethodInfo> staticMap =
       Volatile.Read(ref _doBillStaticScratchMap);
     FieldInfo? availField = _doBillAvailableCountsField;
-    Type? availType = _doBillDefCountListType;
+    Type? availType = availField?.FieldType;
     FieldInfo? chosenField = _doBillChosenIngThingsField;
 
     MethodInfo availGetter = HarmonyPatchHelper.RequireMethod(
@@ -424,8 +426,7 @@ internal static partial class ParallelHazardGuards {
 
   private static object GetDoBillAvailableCounts() =>
     ParallelTickContext.IsWorkerThread
-      ? (_workerDoBillAvailableCounts ??=
-        Activator.CreateInstance(_doBillDefCountListType!)!)
+      ? (_workerDoBillAvailableCounts ??= _createDoBillAvailableCounts!())
       : _vanillaDoBillAvailableCounts!;
 
   private static List<ThingCount> GetDoBillChosenIngThings(

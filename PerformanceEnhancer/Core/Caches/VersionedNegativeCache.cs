@@ -75,7 +75,6 @@ public sealed class VersionedNegativeCache {
       }
       if (stamp.Version != currentVersion ||
           (uint)(currentTick - stamp.Tick) > (uint)maxAgeTicks) {
-        shard.Map.Remove(key);
         return false;
       }
       return true;

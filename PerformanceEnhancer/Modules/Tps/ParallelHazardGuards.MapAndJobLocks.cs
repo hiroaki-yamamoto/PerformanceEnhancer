@@ -856,7 +856,7 @@ internal static partial class ParallelHazardGuards {
           if (_getPlaceHauledToil == null &&
               toilField != null &&
               toilField.FieldType == typeof(Toil)) {
-            _getPlaceHauledToil = CompileToilGetter(closureType, toilField);
+            _getPlaceHauledToil = CreateFieldGetter<object, Toil?>(toilField);
             harmony.Patch(m, prefix: placePrefix, finalizer: simFinalizer);
           } else {
             harmony.Patch(m, prefix: simPrefix, finalizer: simFinalizer);
@@ -867,23 +867,6 @@ internal static partial class ParallelHazardGuards {
     }
 
     return count;
-  }
-
-  private static Func<object, Toil?> CompileToilGetter(
-    Type closureType,
-    FieldInfo toilField) {
-    var dm = new DynamicMethod(
-      "PE_GetPlaceHauledToil",
-      typeof(Toil),
-      new[] { typeof(object) },
-      closureType,
-      skipVisibility: true);
-    ILGenerator il = dm.GetILGenerator();
-    il.Emit(OpCodes.Ldarg_0);
-    il.Emit(OpCodes.Castclass, closureType);
-    il.Emit(OpCodes.Ldfld, toilField);
-    il.Emit(OpCodes.Ret);
-    return dm.CreateDelegate<Func<object, Toil?>>();
   }
 
   private static bool PrefixPlaceHauledThingInCell(
@@ -1562,7 +1545,9 @@ internal static partial class ParallelHazardGuards {
           gate.TryDeferIfTickingOnOtherThread(
             tid,
             () => {
-              Pawn? pawn = _jobPawnRef != null ? _jobPawnRef(__instance) : null;
+              Pawn? pawn = _jobPawnRef != null
+                ? _jobPawnRef(__instance)
+                : null;
               if (__instance.curJob == expectedJob &&
                   (pawn == null || !pawn.Destroyed)) {
                 __instance.EndCurrentJob(__0, __1, __2);
@@ -1957,7 +1942,7 @@ internal static partial class ParallelHazardGuards {
             indexField.FieldType != typeof(TargetIndex)) {
           continue;
         }
-        _getPlacedThingsToil = CompileToilGetter(closureType, toilField);
+        _getPlacedThingsToil = CreateFieldGetter<object, Toil?>(toilField);
         _getPlacedThingsContainerIndex =
           CreateTypedFieldGetter<TargetIndex>(closureType, indexField);
         harmony.Patch(

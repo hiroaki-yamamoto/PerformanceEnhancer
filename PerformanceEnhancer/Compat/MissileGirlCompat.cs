@@ -12,35 +12,28 @@ namespace PerformanceEnhancer.Compat;
 public static class MissileGirlCompat {
   public const string PackageId = "vr.missilegirl";
 
-  private static readonly Lock InitGate = new();
-  private static MissileGirlState _cached = MissileGirlState.NotInstalled;
-  private static int _initialized;
+  private static MissileGirlState? _cached;
 
   /// <summary>
   /// Gets the cached Missile Girl detection state computed at startup.
   /// </summary>
-  public static MissileGirlState Current => Volatile.Read(ref _cached);
+  public static MissileGirlState Current =>
+    Volatile.Read(ref _cached) ?? MissileGirlState.NotInstalled;
 
   /// <summary>
   /// Performs one-time read-only detection of Missile Girl and its active
-  /// submodules without mutating any foreign mod state.
+  /// submodules without mutating any foreign mod state. Lock-free.
   /// </summary>
   /// <returns>Detected <see cref="MissileGirlState"/>.</returns>
   public static MissileGirlState DetectOnce() {
-    if (Volatile.Read(ref _initialized) != 0) {
-      return Volatile.Read(ref _cached);
+    MissileGirlState? existing = Volatile.Read(ref _cached);
+    if (existing != null) {
+      return existing;
     }
 
-    lock (InitGate) {
-      if (_initialized != 0) {
-        return _cached;
-      }
-
-      MissileGirlState detected = DetectInternal();
-      Volatile.Write(ref _cached, detected);
-      Volatile.Write(ref _initialized, 1);
-      return detected;
-    }
+    MissileGirlState detected = DetectInternal();
+    return Interlocked.CompareExchange(ref _cached, detected, null)
+      ?? detected;
   }
 
   private static MissileGirlState DetectInternal() {

@@ -47,7 +47,6 @@ public sealed class DeferredCommitQueue {
 
   /// <summary>Discards all pending actions without invoking them.</summary>
   public void Clear() {
-    while (_queue.TryDequeue(out _)) {
-    }
+    _queue.Clear();
   }
 }

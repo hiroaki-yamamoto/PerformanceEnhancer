@@ -254,4 +254,67 @@ public sealed class PathFinderTaskCoordinatorTests {
     Assert.Equal(1, lateState.DisposeCount);
     Assert.Equal(1, lateOutput.DisposeCount);
   }
+
+  [Fact]
+  public void RentWithArgReusesBuffersAndPassesArgumentOnMiss() {
+    using var coord =
+      new PathFinderTaskCoordinator<DisposableBox, DisposableBox,
+        DisposableBox>();
+    int observedArg = 0;
+
+    using (var first = coord.Rent(
+        42,
+        arg => {
+          observedArg = arg;
+          return new DisposableBox(arg);
+        },
+        static arg => new DisposableBox(arg + 1),
+        static arg => new DisposableBox(arg + 2))) {
+      Assert.Equal(42, observedArg);
+      Assert.Equal(42, first.Batch.Id);
+      Assert.Equal(43, first.State.Id);
+      Assert.Equal(44, first.Output.Id);
+    }
+
+    using var second = coord.Rent(
+      99,
+      static arg => new DisposableBox(arg),
+      static arg => new DisposableBox(arg),
+      static arg => new DisposableBox(arg));
+    Assert.Equal(42, second.Batch.Id);
+    Assert.Equal(1, coord.TotalPoolAllocations);
+  }
+
+  [Fact]
+  public void DrainAndDisposeRetainsCustomDisposersForLateReturns() {
+    using var coord =
+      new PathFinderTaskCoordinator<object, object, object>();
+    int disposedBatches = 0;
+    int disposedStates = 0;
+    int disposedOutputs = 0;
+
+    var pooled = (new object(), new object(), new object());
+    coord.Return(pooled.Item1, pooled.Item2, pooled.Item3);
+
+    coord.DrainAndDispose(
+      _ => Interlocked.Increment(ref disposedBatches),
+      _ => Interlocked.Increment(ref disposedStates),
+      _ => Interlocked.Increment(ref disposedOutputs));
+
+    Assert.Equal(1, disposedBatches);
+    Assert.Equal(1, disposedStates);
+    Assert.Equal(1, disposedOutputs);
+
+    // Late returns of non-IDisposable boxed types must invoke custom
+    // disposers.
+    coord.Return(new object(), new object(), new object());
+
+    Assert.Equal(2, disposedBatches);
+    Assert.Equal(2, disposedStates);
+    Assert.Equal(2, disposedOutputs);
+    Assert.Throws<ObjectDisposedException>(() => coord.Rent(
+      static () => new object(),
+      static () => new object(),
+      static () => new object()));
+  }
 }

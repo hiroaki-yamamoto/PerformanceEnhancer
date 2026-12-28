@@ -43,7 +43,6 @@ internal static partial class ParallelHazardGuards {
   }
 
   private static readonly List<Building> WorkerEmptyBuildingList = new(0);
-  private static readonly List<Pawn> WorkerEmptyPawnResult = new(0);
   private static readonly List<Bill_Mech> WorkerEmptyMechBillList = new(0);
 
   // Level 2 RW lock protecting ListerBuildings colonist list mutations.
@@ -58,23 +57,16 @@ internal static partial class ParallelHazardGuards {
     Pawn_MechanitorTracker,
     MechanitorSyncState> MechanitorStates = new();
 
-  // Startup-bound FieldRefs (zero hot-path reflection).
-  private static AccessTools.FieldRef<ListerBuildings, List<Building>>?
-    _lbColonistRef;
-
+  // Startup-bound FieldRefs for non-public fields (zero hot-path reflection).
   private static AccessTools.FieldRef<Hediff_BandNode, int>?
     _bandNodeCachedCountRef;
   private static AccessTools.FieldRef<Hediff_BandNode, HediffStage?>?
     _bandNodeCurStageRef;
-  private static AccessTools.FieldRef<Hediff, Pawn?>? _hediffPawnRef;
 
   private static AccessTools.FieldRef<Pawn_MechanitorTracker, Pawn>?
     _mechPawnRef;
   private static AccessTools.FieldRef<Pawn_MechanitorTracker, List<Pawn>>?
     _mechControlledPawnsRef;
-  private static AccessTools.FieldRef<
-    Pawn_MechanitorTracker, List<MechanitorControlGroup>>?
-    _mechControlGroupsRef;
 
   private static AccessTools.FieldRef<
     MechanitorControlGroup, Pawn_MechanitorTracker>? _cgTrackerRef;
@@ -148,13 +140,10 @@ internal static partial class ParallelHazardGuards {
       lb, nameof(ListerBuildings.AllBuildingsColonistOfGroup),
       new[] { typeof(ThingRequestGroup) });
 
-    if (AccessTools.Field(lb, "allBuildingsColonist") != null &&
-        byDef != null &&
+    if (byDef != null &&
         byGroup != null &&
         !HarmonyPatchHelper.HasForeignPatches(byDef) &&
         !HarmonyPatchHelper.HasForeignPatches(byGroup)) {
-      _lbColonistRef = AccessTools.FieldRefAccess<
-        ListerBuildings, List<Building>>("allBuildingsColonist");
       _listerBuildingsFastPath = true;
       count += HarmonyPatchHelper.PatchOptional(
         harmony, lb, nameof(ListerBuildings.AllBuildingsColonistOfDef),
@@ -200,7 +189,7 @@ internal static partial class ParallelHazardGuards {
     ListerBuildings lb) {
     ListerBuildingsLock.EnterReadLock();
     try {
-      List<Building> live = _lbColonistRef!(lb);
+      List<Building> live = lb.allBuildingsColonist;
       return ListerBuildingsSnapshots
         .GetOrCreateValue(lb)
         .GetOrCreate(live);
@@ -265,14 +254,12 @@ internal static partial class ParallelHazardGuards {
 
     if (AccessTools.Field(bn, "cachedTunedBandNodesCount") != null &&
         AccessTools.Field(bn, "curStage") != null &&
-        AccessTools.Field(typeof(Hediff), "pawn") != null &&
         !HarmonyPatchHelper.HasForeignPatches(recache)) {
       _bandNodeCachedCountRef =
         AccessTools.FieldRefAccess<Hediff_BandNode, int>(
           "cachedTunedBandNodesCount");
       _bandNodeCurStageRef =
         AccessTools.FieldRefAccess<Hediff_BandNode, HediffStage?>("curStage");
-      _hediffPawnRef = AccessTools.FieldRefAccess<Hediff, Pawn?>("pawn");
       _bandNodeFastPath = true;
 
       return HarmonyPatchHelper.PatchOptional(
@@ -295,7 +282,7 @@ internal static partial class ParallelHazardGuards {
       return true;
     }
 
-    Pawn? pawn = _hediffPawnRef!(__instance);
+    Pawn? pawn = __instance.pawn;
     int prev = Volatile.Read(ref _bandNodeCachedCountRef!(__instance));
     int count = 0;
 
@@ -356,7 +343,6 @@ internal static partial class ParallelHazardGuards {
     bool fieldsBound =
       AccessTools.Field(mt, "pawn") != null &&
       AccessTools.Field(mt, "controlledPawns") != null &&
-      AccessTools.Field(mt, "controlGroups") != null &&
       AccessTools.Field(cg, "tracker") != null &&
       AccessTools.Field(cg, "assignedMechs") != null;
 
@@ -365,8 +351,6 @@ internal static partial class ParallelHazardGuards {
         AccessTools.FieldRefAccess<Pawn_MechanitorTracker, Pawn>("pawn");
       _mechControlledPawnsRef = AccessTools.FieldRefAccess<
         Pawn_MechanitorTracker, List<Pawn>>("controlledPawns");
-      _mechControlGroupsRef = AccessTools.FieldRefAccess<
-        Pawn_MechanitorTracker, List<MechanitorControlGroup>>("controlGroups");
       _cgTrackerRef = AccessTools.FieldRefAccess<
         MechanitorControlGroup, Pawn_MechanitorTracker>("tracker");
       _cgAssignedMechsRef = AccessTools.FieldRefAccess<
@@ -601,7 +585,7 @@ internal static partial class ParallelHazardGuards {
     Pawn? pawn = _mechPawnRef!(tracker);
     Pawn_RelationsTracker? relations = pawn?.relations;
     if (relations == null) {
-      return WorkerEmptyPawnResult;
+      return EmptyPawnList;
     }
     List<DirectPawnRelation> direct = GetDirectRelationsReadSafe(relations);
     List<Pawn>? result = null;
@@ -612,7 +596,7 @@ internal static partial class ParallelHazardGuards {
         (result ??= new List<Pawn>()).Add(rel.otherPawn);
       }
     }
-    return result ?? WorkerEmptyPawnResult;
+    return result ?? EmptyPawnList;
   }
 
   private static bool PrefixMechGetActiveMechBills(
@@ -695,7 +679,7 @@ internal static partial class ParallelHazardGuards {
           (result ??= new List<Pawn>()).Add(p);
         }
       }
-      __result = result ?? WorkerEmptyPawnResult;
+      __result = result ?? EmptyPawnList;
       return false;
     } finally {
       assignedCopy.Clear();
@@ -706,7 +690,7 @@ internal static partial class ParallelHazardGuards {
     Pawn_MechanitorTracker tracker,
     List<AssignedMech> outAssigned) {
     outAssigned.Clear();
-    List<MechanitorControlGroup> groups = _mechControlGroupsRef!(tracker);
+    List<MechanitorControlGroup> groups = tracker.controlGroups;
     for (int i = 0; i < groups.Count; i++) {
       MechanitorControlGroup? group = groups[i];
       if (group != null) {

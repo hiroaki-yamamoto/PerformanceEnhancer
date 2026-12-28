@@ -100,7 +100,9 @@ public sealed class OptimizationSettings : ModSettings {
       EnableZeroAllocRadial != boot.EnableZeroAllocRadial ||
       EnableTextAndGrammarCache != boot.EnableTextAndGrammarCache ||
       EnableXmlLoadCache != boot.EnableXmlLoadCache ||
-      EnableParallelPawnTicks != boot.EnableParallelPawnTicks;
+      EnableParallelPawnTicks != boot.EnableParallelPawnTicks ||
+      PreferPeAlertThrottlingOverMg != boot.PreferPeAlertThrottlingOverMg ||
+      (!boot.EnableAlertThrottling && EnableAlertThrottling);
   }
 
   /// <summary>

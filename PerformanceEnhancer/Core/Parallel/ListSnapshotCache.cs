@@ -36,9 +36,10 @@ public sealed class ListSnapshotCache<T> {
       return cached;
     }
     var copy = new List<T>(source);
-    Volatile.Write(ref _populated, 1);
     List<T> result = _snapshots.GetOrAdd(source, copy);
-    Volatile.Write(ref _populated, 1);
+    if (Volatile.Read(ref _populated) == 0) {
+      Volatile.Write(ref _populated, 1);
+    }
     return result;
   }
 
@@ -90,9 +91,10 @@ public sealed class ListSnapshotCache<T> {
       }
     }
 
-    Volatile.Write(ref _populated, 1);
     List<T> result = _snapshots.GetOrAdd(source, copy);
-    Volatile.Write(ref _populated, 1);
+    if (Volatile.Read(ref _populated) == 0) {
+      Volatile.Write(ref _populated, 1);
+    }
     return result;
   }
 

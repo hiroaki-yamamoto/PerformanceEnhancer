@@ -30,9 +30,6 @@ public sealed class ReservationIndexModule : PatchModuleBase {
   private static readonly ConditionalWeakTable<ReservationManager,
     ManagerState> States = new();
 
-  private static AccessTools.FieldRef<ReservationManager,
-    List<ReservationManager.Reservation>>? _reservationsRef;
-
   private static AccessTools.FieldRef<ReservationManager, Map>? _mapRef;
 
   private static volatile bool _active;
@@ -50,8 +47,6 @@ public sealed class ReservationIndexModule : PatchModuleBase {
   public override PatchApplyResult Apply(
     Harmony harmony,
     OptimizationSettings settings) {
-    _reservationsRef = AccessTools.FieldRefAccess<ReservationManager,
-      List<ReservationManager.Reservation>>("reservations");
     _mapRef = AccessTools.FieldRefAccess<ReservationManager, Map>("map");
 
     Type target = typeof(ReservationManager);
@@ -66,7 +61,8 @@ public sealed class ReservationIndexModule : PatchModuleBase {
       postfix: nameof(SyncAfterReserve));
     count += HarmonyPatchHelper.PatchRequired(
       harmony, target, nameof(ReservationManager.Release), null, patch,
-      postfix: nameof(SyncInvalidate));
+      prefix: nameof(CaptureBeforeRelease),
+      postfix: nameof(SyncAfterRelease));
     count += HarmonyPatchHelper.PatchRequired(
       harmony, target, nameof(ReservationManager.ReleaseAllForTarget), null,
       patch,
@@ -151,7 +147,8 @@ public sealed class ReservationIndexModule : PatchModuleBase {
     ReservationManager manager,
     LocalTargetInfo target) {
     ManagerState state = States.GetOrCreateValue(manager);
-    List<ReservationManager.Reservation> list = _reservationsRef!(manager);
+    IReadOnlyList<ReservationManager.Reservation> list =
+      manager.ReservationsReadOnly;
     if (Volatile.Read(ref state.SyncedCount) != list.Count) {
       lock (state.SyncGate) {
         int currentCount = list.Count;
@@ -191,7 +188,8 @@ public sealed class ReservationIndexModule : PatchModuleBase {
       return;
     }
     ManagerState state = States.GetOrCreateValue(__instance);
-    List<ReservationManager.Reservation> list = _reservationsRef!(__instance);
+    IReadOnlyList<ReservationManager.Reservation> list =
+      __instance.ReservationsReadOnly;
     lock (state.SyncGate) {
       int count = list.Count;
       if (__state.Tracked &&
@@ -212,6 +210,65 @@ public sealed class ReservationIndexModule : PatchModuleBase {
     }
   }
 
+  private static void CaptureBeforeRelease(
+    ReservationManager __instance,
+    out MutationSnapshot __state) {
+    if (!_active ||
+        !States.TryGetValue(__instance, out ManagerState? state)) {
+      __state = default;
+      return;
+    }
+    lock (state.SyncGate) {
+      __state = new MutationSnapshot(
+        true, state.MutationVersion, __instance.ReservationsReadOnly.Count);
+    }
+  }
+
+  private static void SyncAfterRelease(
+    ReservationManager __instance,
+    LocalTargetInfo target,
+    Pawn claimant,
+    Job job,
+    MutationSnapshot __state) {
+    if (!_active ||
+        !States.TryGetValue(__instance, out ManagerState? state)) {
+      return;
+    }
+    lock (state.SyncGate) {
+      int afterCount = __instance.ReservationsReadOnly.Count;
+      if (!__state.Tracked || state.SyncedCount < 0) {
+        state.MutationVersion++;
+        Volatile.Write(ref state.SyncedCount, -1);
+        return;
+      }
+      int expectedRemoved = __state.Count - afterCount;
+      if (expectedRemoved == 0 && state.MutationVersion == __state.Version) {
+        return;
+      }
+      state.MutationVersion++;
+      if (state.MutationVersion == __state.Version + 1 &&
+          expectedRemoved > 0 &&
+          state.SyncedCount == __state.Count) {
+        TargetKey key = MakeKey(target);
+        ReservationManager.Reservation[] bucket = state.Index.GetSnapshot(key);
+        int removed = 0;
+        for (int i = 0; i < bucket.Length; i++) {
+          ReservationManager.Reservation r = bucket[i];
+          if (r.Claimant == claimant && r.Job == job && r.Target == target) {
+            if (state.Index.Remove(key, r)) {
+              removed++;
+            }
+          }
+        }
+        if (removed == expectedRemoved) {
+          Volatile.Write(ref state.SyncedCount, afterCount);
+          return;
+        }
+      }
+      Volatile.Write(ref state.SyncedCount, -1);
+    }
+  }
+
   private static void CaptureBeforeReleaseTarget(
     ReservationManager __instance,
     out MutationSnapshot __state) {
@@ -222,7 +279,7 @@ public sealed class ReservationIndexModule : PatchModuleBase {
     }
     lock (state.SyncGate) {
       __state = new MutationSnapshot(
-        true, state.MutationVersion, _reservationsRef!(__instance).Count);
+        true, state.MutationVersion, __instance.ReservationsReadOnly.Count);
     }
   }
 
@@ -244,7 +301,7 @@ public sealed class ReservationIndexModule : PatchModuleBase {
       }
       int removed = state.Index.RemoveAllForTarget(
         TargetKey.ForThing(t.thingIDNumber));
-      int afterCount = _reservationsRef!(__instance).Count;
+      int afterCount = __instance.ReservationsReadOnly.Count;
       if (state.MutationVersion == __state.Version + 1 &&
           removed == __state.Count - afterCount) {
         Volatile.Write(ref state.SyncedCount, afterCount);

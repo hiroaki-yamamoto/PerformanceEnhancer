@@ -4,7 +4,6 @@ using System.Runtime.CompilerServices;
 using Gilzoide.ManagedJobs;
 using HarmonyLib;
 using PerformanceEnhancer.Core.Parallel;
-using Unity.Collections;
 using Unity.Jobs;
 using Verse;
 using Verse.AI;
@@ -913,9 +912,7 @@ internal static partial class ParallelHazardGuards {
     int currentTick = GenTicks.TicksGame;
 
     using var lease = coord.Rent(
-      () => _allocBatch!(numCells),
-      () => _allocState!(numCells),
-      () => _allocOutput!(numCells));
+      numCells, _allocBatch!, _allocState!, _allocOutput!);
 
     PathFinderJob job = default;
     bool holdingDataRead = false;

@@ -45,9 +45,15 @@ public static class ThreadLocalBfsState<TNode> where TNode : class {
       StartNodes.Clear();
       DestNodes.Clear();
     }
+
+    internal bool ExceedsRetentionCap(int maxCap) =>
+      Visited.Capacity > maxCap ||
+      Open.Capacity > maxCap ||
+      Neighbors.Capacity > maxCap;
   }
 
   private const int MaxRetainedFramesPerThread = 16;
+  private const int MaxRetainedCollectionCapacity = 4096;
 
   [ThreadStatic]
   private static Stack<Frame>? _freeFrames;
@@ -60,9 +66,7 @@ public static class ThreadLocalBfsState<TNode> where TNode : class {
   public static Frame Rent() {
     Stack<Frame>? stack = _freeFrames;
     if (stack != null && stack.Count > 0) {
-      Frame frame = stack.Pop();
-      frame.Clear();
-      return frame;
+      return stack.Pop();
     }
     return new Frame();
   }
@@ -70,6 +74,7 @@ public static class ThreadLocalBfsState<TNode> where TNode : class {
   /// <summary>
   /// Clears and returns <paramref name="frame"/> to the calling thread's
   /// local pool so subsequent traversals reuse its backing storage.
+  /// Oversized frames are dropped so spikes do not pin excess memory.
   /// </summary>
   /// <param name="frame">
   /// Frame previously obtained from <see cref="Rent"/>.
@@ -79,6 +84,9 @@ public static class ThreadLocalBfsState<TNode> where TNode : class {
       return;
     }
     frame.Clear();
+    if (frame.ExceedsRetentionCap(MaxRetainedCollectionCapacity)) {
+      return;
+    }
     Stack<Frame> stack = _freeFrames ??= new Stack<Frame>(4);
     if (stack.Count < MaxRetainedFramesPerThread) {
       stack.Push(frame);
@@ -146,16 +154,25 @@ public static class ThreadLocalBfsState<TNode> where TNode : class {
         frame.Neighbors.Clear();
         copyNeighbors(current, frame.Neighbors);
         int count = frame.Neighbors.Count;
-        for (int i = 0; i < count; i++) {
-          TNode neighbor = frame.Neighbors[i];
-          if (neighbor == null || frame.Visited.Contains(neighbor)) {
-            continue;
+        if (entryCondition == null) {
+          for (int i = 0; i < count; i++) {
+            TNode neighbor = frame.Neighbors[i];
+            if (neighbor != null && frame.Visited.Add(neighbor)) {
+              frame.Open.Enqueue(neighbor);
+            }
           }
-          if (entryCondition != null && !entryCondition(current, neighbor)) {
-            continue;
-          }
-          if (frame.Visited.Add(neighbor)) {
-            frame.Open.Enqueue(neighbor);
+        } else {
+          for (int i = 0; i < count; i++) {
+            TNode neighbor = frame.Neighbors[i];
+            if (neighbor == null || frame.Visited.Contains(neighbor)) {
+              continue;
+            }
+            if (!entryCondition(current, neighbor)) {
+              continue;
+            }
+            if (frame.Visited.Add(neighbor)) {
+              frame.Open.Enqueue(neighbor);
+            }
           }
         }
       }

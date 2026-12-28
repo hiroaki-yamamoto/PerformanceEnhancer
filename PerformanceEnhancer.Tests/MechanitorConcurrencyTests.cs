@@ -10,7 +10,7 @@ public sealed class MechanitorConcurrencyTests {
   }
 
   [Fact]
-  public async Task ListSnapshotCacheIsolatesDefQueriesUnderConcurrentWrites() {
+  public async Task ListSnapshotCacheIsolatesDefQueriesUnderWrites() {
     var cache = new ListSnapshotCache<(string Def, int Id)>();
     var live = new List<(string Def, int Id)> {
       ("BandNode", 1),
@@ -69,7 +69,7 @@ public sealed class MechanitorConcurrencyTests {
   }
 
   [Fact]
-  public async Task CopyOnWriteControlledPawnsNeverExposesTransientEmptyList() {
+  public async Task CopyOnWriteControlledPawnsNeverExposesEmptyList() {
     var state = new SyncState();
     var assigned = new List<string> { "mech-1", "mech-2", "mech-3", "mech-4" };
     List<string> controlled = new(assigned);

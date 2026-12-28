@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace PerformanceEnhancer.Core.Caches;
 
 /// <summary>
@@ -32,8 +34,9 @@ public static class XmlManifestScanner {
       FileInfo info = files[i];
       string rel = Path.GetRelativePath(rootFolder, info.FullName)
         .Replace('\\', '/');
-      output.Add(
-        $"{scopeLabel}:{rel}:{info.Length}:{info.LastWriteTimeUtc.Ticks}");
+      output.Add(string.Create(
+        CultureInfo.InvariantCulture,
+        $"{scopeLabel}:{rel}:{info.Length}:{info.LastWriteTimeUtc.Ticks}"));
     }
   }
 }

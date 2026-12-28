@@ -78,4 +78,27 @@ public sealed class P2CoreHelpersTests {
       new[] { (10, 20), (11, 20), (9, 20), (10, 21) },
       visited);
   }
+
+  [Fact]
+  public void TryRandomByWeightEvaluatesSelectorOncePerElementAndPools() {
+    const int itemCount = 80;
+    var items = new int[itemCount];
+    for (int i = 0; i < itemCount; i++) {
+      items[i] = i;
+    }
+    int selectorCalls = 0;
+
+    bool ok = ZeroAllocHelpers.TryRandomByWeight(
+      items,
+      i => {
+        selectorCalls++;
+        return i == itemCount - 1 ? 10f : 1f;
+      },
+      static () => 0.99f,
+      out int picked);
+
+    Assert.True(ok);
+    Assert.Equal(itemCount - 1, picked);
+    Assert.Equal(itemCount, selectorCalls);
+  }
 }

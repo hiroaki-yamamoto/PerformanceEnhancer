@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace PerformanceEnhancer.Core.Parallel;
 
 /// <summary>
@@ -13,6 +15,7 @@ public static class WorkerSeedProvider {
   /// <param name="entityId">Stable unique entity identifier.</param>
   /// <param name="salt">Optional domain separator.</param>
   /// <returns>Deterministic mixed seed for this worker item.</returns>
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
   public static int DeriveSeed(int tick, int entityId, int salt = 0) {
     unchecked {
       ulong x = ((ulong)(uint)tick << 32) | (uint)entityId;

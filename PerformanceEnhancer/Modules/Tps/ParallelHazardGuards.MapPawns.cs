@@ -617,7 +617,7 @@ internal static partial class ParallelHazardGuards {
   private static List<Pawn> FilterFreeHumanlikes(List<Pawn> source) {
     int count = source.Count;
     if (count == 0) {
-      return new List<Pawn>(0);
+      return EmptyPawnList;
     }
     bool anomalyActive = ModsConfig.AnomalyActive;
     List<Pawn>? result = null;
@@ -627,7 +627,7 @@ internal static partial class ParallelHazardGuards {
         (result ??= new List<Pawn>()).Add(p);
       }
     }
-    return result ?? new List<Pawn>(0);
+    return result ?? EmptyPawnList;
   }
 
   private static int CountFreeHumanlikes(List<Pawn> source) {
@@ -655,7 +655,7 @@ internal static partial class ParallelHazardGuards {
     int playerCount = playerPawns.Count;
     int prisonerCount = prisoners.Count;
     if (playerCount == 0 && prisonerCount == 0) {
-      return new List<Pawn>(0);
+      return EmptyPawnList;
     }
 
     bool anomalyActive = ModsConfig.AnomalyActive;
@@ -669,14 +669,14 @@ internal static partial class ParallelHazardGuards {
     if (prisonerCount > 0) {
       (result ??= new List<Pawn>(prisonerCount)).AddRange(prisoners);
     }
-    return result ?? new List<Pawn>(0);
+    return result ?? EmptyPawnList;
   }
 
   private static List<Pawn> BuildColonySubhumansSpawned(MapPawns mp) {
     List<Pawn> pawns = GetFactionSpawnedSnapshot(mp, Faction.OfPlayer);
     int count = pawns.Count;
     if (count == 0) {
-      return new List<Pawn>(0);
+      return EmptyPawnList;
     }
     List<Pawn>? result = null;
     for (int i = 0; i < count; i++) {
@@ -685,7 +685,7 @@ internal static partial class ParallelHazardGuards {
         (result ??= new List<Pawn>()).Add(p);
       }
     }
-    return result ?? new List<Pawn>(0);
+    return result ?? EmptyPawnList;
   }
 
   private static List<Pawn> BuildFilteredPawnList(
@@ -693,7 +693,7 @@ internal static partial class ParallelHazardGuards {
     Func<Pawn, bool> predicate) {
     int count = source.Count;
     if (count == 0) {
-      return new List<Pawn>(0);
+      return EmptyPawnList;
     }
     List<Pawn>? result = null;
     for (int i = 0; i < count; i++) {
@@ -702,7 +702,7 @@ internal static partial class ParallelHazardGuards {
         (result ??= new List<Pawn>()).Add(p);
       }
     }
-    return result ?? new List<Pawn>(0);
+    return result ?? EmptyPawnList;
   }
 
   private static bool PrefixMapPawnsSlavesAndPrisonersSpawned(
@@ -715,7 +715,7 @@ internal static partial class ParallelHazardGuards {
       __instance, _mapPawnsPrisonersSpawnedRef!, _mapPawnsSlavesSpawnedRef!);
     int total = prisoners.Count + slaves.Count;
     if (total == 0) {
-      __result = new List<Pawn>(0);
+      __result = EmptyPawnList;
       return false;
     }
     var result = new List<Pawn>(total);
@@ -780,7 +780,7 @@ internal static partial class ParallelHazardGuards {
       GetFactionSpawnedSnapshot(__instance, Faction.OfPlayer);
     int count = playerPawns.Count;
     if (count == 0) {
-      __result = new List<Pawn>(0);
+      __result = EmptyPawnList;
       return false;
     }
     bool anomalyActive = ModsConfig.AnomalyActive;
@@ -791,7 +791,7 @@ internal static partial class ParallelHazardGuards {
         (result ??= new List<Pawn>()).Add(p);
       }
     }
-    __result = result ?? new List<Pawn>(0);
+    __result = result ?? EmptyPawnList;
     return false;
   }
 
@@ -1079,13 +1079,13 @@ internal static partial class ParallelHazardGuards {
       return true;
     }
     if (Current.ProgramState == ProgramState.Entry) {
-      __result = new List<Pawn>(0);
+      __result = EmptyPawnList;
       return false;
     }
     List<Map> maps = Find.Maps;
     int mapCount = maps.Count;
     if (mapCount == 0) {
-      __result = new List<Pawn>(0);
+      __result = EmptyPawnList;
       return false;
     }
     if (mapCount == 1) {
@@ -1146,13 +1146,13 @@ internal static partial class ParallelHazardGuards {
       return true;
     }
     if (Current.ProgramState == ProgramState.Entry) {
-      __result = new List<Pawn>(0);
+      __result = EmptyPawnList;
       return false;
     }
     List<Map> maps = Find.Maps;
     int mapCount = maps.Count;
     if (mapCount == 0) {
-      __result = new List<Pawn>(0);
+      __result = EmptyPawnList;
       return false;
     }
     if (mapCount == 1) {
@@ -1171,12 +1171,12 @@ internal static partial class ParallelHazardGuards {
     Func<MapPawns, List<Pawn>> selector,
     bool homeOnly) {
     if (Current.ProgramState == ProgramState.Entry) {
-      return new List<Pawn>(0);
+      return EmptyPawnList;
     }
     List<Map> maps = Find.Maps;
     int mapCount = maps.Count;
     if (mapCount == 0) {
-      return new List<Pawn>(0);
+      return EmptyPawnList;
     }
     if (!homeOnly && mapCount == 1) {
       return selector(maps[0].mapPawns);
@@ -1196,7 +1196,7 @@ internal static partial class ParallelHazardGuards {
         (result ??= new List<Pawn>(part.Count)).AddRange(part);
       }
     }
-    return result ?? new List<Pawn>(0);
+    return result ?? EmptyPawnList;
   }
 
   // ---- Tier 3: SimulationLock fallback and snapshot postfixes ----

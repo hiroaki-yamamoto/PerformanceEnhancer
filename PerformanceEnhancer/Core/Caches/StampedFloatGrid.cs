@@ -1,11 +1,11 @@
 namespace PerformanceEnhancer.Core.Caches;
 
 /// <summary>
-/// Thread-safe flat grid caching per-cell float values with version stamps
+/// Lock-free flat grid caching per-cell float values with version stamps
 /// and bounded tick TTL. Uses an array-of-structures layout so each cell's
-/// fields share a single cache line and lock-free striped seqlock readers
-/// with full memory barriers never observe a torn (value, version, tick)
-/// tuple across strong or weak memory models.
+/// fields share a single cache line and lock-free per-cell seqlock readers
+/// and writers with full memory barriers never observe a torn
+/// (value, version, tick) tuple across strong or weak memory models.
 /// </summary>
 public sealed class StampedFloatGrid {
   private struct CellSlot {
@@ -17,11 +17,7 @@ public sealed class StampedFloatGrid {
     public int CellVersion;
   }
 
-  private const int StripeCount = 64;
-  private const int StripeMask = StripeCount - 1;
-
   private readonly CellSlot[] _cells;
-  private readonly Lock[] _writeStripes;
   private int _globalVersion = 1;
 
   /// <summary>
@@ -31,10 +27,6 @@ public sealed class StampedFloatGrid {
   public StampedFloatGrid(int cellCount) {
     ArgumentOutOfRangeException.ThrowIfNegative(cellCount);
     _cells = new CellSlot[cellCount];
-    _writeStripes = new Lock[StripeCount];
-    for (int i = 0; i < StripeCount; i++) {
-      _writeStripes[i] = new Lock();
-    }
   }
 
   /// <summary>
@@ -89,10 +81,10 @@ public sealed class StampedFloatGrid {
       return false;
     }
 
-    int cachedVer = Volatile.Read(ref cell.CachedVersion);
-    int cachedGlobal = Volatile.Read(ref cell.CachedGlobalVersion);
-    int cachedTick = Volatile.Read(ref cell.CachedTick);
-    int bits = Volatile.Read(ref cell.ValueBits);
+    int cachedVer = cell.CachedVersion;
+    int cachedGlobal = cell.CachedGlobalVersion;
+    int cachedTick = cell.CachedTick;
+    int bits = cell.ValueBits;
 
     // Ensure payload reads complete before re-checking the sequence counter
     // on weak memory architectures (e.g., ARM64).
@@ -115,8 +107,8 @@ public sealed class StampedFloatGrid {
   }
 
   /// <summary>
-  /// Stores a computed value if the cell and global versions still match
-  /// those captured before computation began.
+  /// Stores a computed value lock-free via the per-cell seqlock if the cell
+  /// and global versions still match those captured before computation began.
   /// </summary>
   /// <param name="index">Linear cell index.</param>
   /// <param name="value">Computed float value.</param>
@@ -132,21 +124,44 @@ public sealed class StampedFloatGrid {
     if ((uint)index >= (uint)_cells.Length) {
       return;
     }
-    lock (_writeStripes[index & StripeMask]) {
-      ref CellSlot cell = ref _cells[index];
+    ref CellSlot cell = ref _cells[index];
+    var spinner = new SpinWait();
+    while (true) {
       if (capturedGlobalVersion != Volatile.Read(ref _globalVersion) ||
           capturedCellVersion != Volatile.Read(ref cell.CellVersion)) {
         return;
       }
-      // Full barrier on odd transition prevents payload stores from
-      // reordering before the seqlock becomes odd.
-      int oddSeq = Interlocked.Increment(ref cell.SeqLock);
-      Volatile.Write(
-        ref cell.ValueBits, BitConverter.SingleToInt32Bits(value));
-      Volatile.Write(ref cell.CachedVersion, capturedCellVersion);
-      Volatile.Write(ref cell.CachedGlobalVersion, capturedGlobalVersion);
-      Volatile.Write(ref cell.CachedTick, currentTick);
-      Volatile.Write(ref cell.SeqLock, oddSeq + 1);
+
+      int seq = Volatile.Read(ref cell.SeqLock);
+      if ((seq & 1) != 0) {
+        spinner.SpinOnce(-1);
+        continue;
+      }
+
+      int oddSeq = unchecked(seq + 1);
+      // Full barrier on odd transition acquires exclusive write ownership of
+      // this cell and prevents payload stores from reordering before it.
+      if (Interlocked.CompareExchange(
+          ref cell.SeqLock, oddSeq, seq) != seq) {
+        spinner.SpinOnce(-1);
+        continue;
+      }
+
+      int nextEven = unchecked(oddSeq + 1);
+      if (nextEven == 0) {
+        // Reserve 0 exclusively for uninitialized slots.
+        nextEven = 2;
+      }
+
+      if (capturedGlobalVersion == Volatile.Read(ref _globalVersion) &&
+          capturedCellVersion == Volatile.Read(ref cell.CellVersion)) {
+        cell.ValueBits = BitConverter.SingleToInt32Bits(value);
+        cell.CachedVersion = capturedCellVersion;
+        cell.CachedGlobalVersion = capturedGlobalVersion;
+        cell.CachedTick = currentTick;
+      }
+      Volatile.Write(ref cell.SeqLock, nextEven);
+      return;
     }
   }
 

@@ -149,7 +149,7 @@ public sealed class AlertThrottlingModule : PatchModuleBase {
   private static IEnumerable<CodeInstruction> TranspileStaggerPeriodicChecks(
     IEnumerable<CodeInstruction> instructions) {
     MethodInfo getFrameCount = HarmonyPatchHelper.RequireMethod(
-      typeof(Time), "get_frameCount", Type.EmptyTypes);
+      typeof(Time), $"get_{nameof(Time.frameCount)}", Type.EmptyTypes);
     MethodInfo shouldSkip = HarmonyPatchHelper.RequireMethod(
       typeof(AlertThrottlingModule),
       nameof(ShouldSkipPeriodicCategory),

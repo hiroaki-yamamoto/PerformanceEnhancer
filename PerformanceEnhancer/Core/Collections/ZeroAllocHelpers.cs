@@ -1,3 +1,5 @@
+using System.Buffers;
+
 namespace PerformanceEnhancer.Core.Collections;
 
 /// <summary>
@@ -5,10 +7,13 @@ namespace PerformanceEnhancer.Core.Collections;
 /// while preserving deterministic weighted-selection call order.
 /// </summary>
 public static class ZeroAllocHelpers {
+  private const int StackWeightLimit = 64;
+
   /// <summary>
   /// Selects an element from <paramref name="items"/> weighted by
-  /// <paramref name="weightSelector"/> using an indexed loop and a single
-  /// sample from <paramref name="nextUnitSample"/> (expected in [0, 1)).
+  /// <paramref name="weightSelector"/> using a single-pass indexed weight
+  /// evaluation and a single sample from <paramref name="nextUnitSample"/>
+  /// (expected in [0, 1)).
   /// </summary>
   /// <typeparam name="T">Element type.</typeparam>
   /// <param name="items">Source list.</param>
@@ -28,46 +33,59 @@ public static class ZeroAllocHelpers {
       return false;
     }
 
-    float totalWeight = 0f;
-    int lastPositiveIndex = -1;
-    int positiveCount = 0;
     int count = items.Count;
-    for (int i = 0; i < count; i++) {
-      float w = weightSelector(items[i]);
-      if (w > 0f) {
-        totalWeight += w;
-        lastPositiveIndex = i;
-        positiveCount++;
+    float[]? rented = count > StackWeightLimit
+      ? ArrayPool<float>.Shared.Rent(count)
+      : null;
+    try {
+      Span<float> weights = rented != null
+        ? rented.AsSpan(0, count)
+        : stackalloc float[StackWeightLimit];
+
+      float totalWeight = 0f;
+      int lastPositiveIndex = -1;
+      int positiveCount = 0;
+      for (int i = 0; i < count; i++) {
+        float w = weightSelector(items[i]);
+        weights[i] = w;
+        if (w > 0f) {
+          totalWeight += w;
+          lastPositiveIndex = i;
+          positiveCount++;
+        }
       }
-    }
 
-    if (totalWeight <= 0f || lastPositiveIndex < 0) {
-      result = default!;
-      return false;
-    }
-
-    // Always invoke nextUnitSample exactly once for RNG stream parity.
-    float target = nextUnitSample() * totalWeight;
-    if (positiveCount == 1) {
-      result = items[lastPositiveIndex];
-      return true;
-    }
-
-    float accum = 0f;
-    for (int i = 0; i <= lastPositiveIndex; i++) {
-      T candidate = items[i];
-      float w = weightSelector(candidate);
-      if (w <= 0f) {
-        continue;
+      if (totalWeight <= 0f || lastPositiveIndex < 0) {
+        result = default!;
+        return false;
       }
-      accum += w;
-      if (accum >= target) {
-        result = candidate;
+
+      // Always invoke nextUnitSample exactly once for RNG stream parity.
+      float target = nextUnitSample() * totalWeight;
+      if (positiveCount == 1) {
+        result = items[lastPositiveIndex];
         return true;
       }
-    }
 
-    result = items[lastPositiveIndex];
-    return true;
+      float accum = 0f;
+      for (int i = 0; i <= lastPositiveIndex; i++) {
+        float w = weights[i];
+        if (w <= 0f) {
+          continue;
+        }
+        accum += w;
+        if (accum >= target) {
+          result = items[i];
+          return true;
+        }
+      }
+
+      result = items[lastPositiveIndex];
+      return true;
+    } finally {
+      if (rented != null) {
+        ArrayPool<float>.Shared.Return(rented);
+      }
+    }
   }
 }

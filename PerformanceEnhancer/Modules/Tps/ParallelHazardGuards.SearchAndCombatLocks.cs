@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using HarmonyLib;
 using PerformanceEnhancer.Core.Parallel;
+using PerformanceEnhancer.Core.Pools;
 using RimWorld;
 using Verse;
 using Verse.AI;
@@ -91,7 +92,6 @@ internal static partial class ParallelHazardGuards {
   private static AccessTools.FieldRef<
     AttackTargetsCache, HashSet<Pawn>>? _atcFactionlessRef;
 
-  private static AccessTools.FieldRef<DesignationManager, Map>? _desMapRef;
   private static AccessTools.FieldRef<
     DesignationManager, List<Designation>[]?>? _desAtCellRef;
   private static AccessTools.FieldRef<
@@ -420,11 +420,9 @@ internal static partial class ParallelHazardGuards {
     int count = 0;
 
     bool bound =
-      AccessTools.Field(des, "map") != null &&
       AccessTools.Field(des, "designationsAtCell") != null &&
       AccessTools.Field(des, "thingDesignations") != null;
     if (bound) {
-      _desMapRef = AccessTools.FieldRefAccess<DesignationManager, Map>("map");
       _desAtCellRef = AccessTools.FieldRefAccess<
         DesignationManager, List<Designation>[]?>("designationsAtCell");
       _desThingDictRef = AccessTools.FieldRefAccess<
@@ -498,7 +496,7 @@ internal static partial class ParallelHazardGuards {
       return true;
     }
 
-    Map? map = _desMapRef!(__instance);
+    Map? map = __instance.map;
     if (map == null) {
       __result = WorkerEmptyDesignationList;
       return false;
@@ -1022,32 +1020,53 @@ internal static partial class ParallelHazardGuards {
       return false;
     }
 
-    PawnDestReservationLock.EnterReadLock();
-    try {
-      object? dict = _destDictGetter!(__instance);
-      if (dict == null || _destCount!(dict) == 0) {
-        __result = true;
+    if (searcherFaction != Faction.OfPlayer) {
+      PawnDestReservationLock.EnterReadLock();
+      try {
+        object? dict = _destDictGetter!(__instance);
+        __result = dict == null ||
+          _destCount!(dict) == 0 ||
+          CanReserveDestUnlocked(
+            dict, c, searcherFaction, searcher, draftedOnly);
         return false;
+      } finally {
+        PawnDestReservationLock.ExitReadLock();
       }
-      if (searcherFaction != Faction.OfPlayer) {
-        __result = CanReserveDestUnlocked(
-          dict, c, searcherFaction, searcher, draftedOnly);
-        return false;
-      }
+    }
 
+    // Filter non-hostile factions outside Level 3 PawnDestReservationLock so
+    // any foreign Faction.HostileTo patch can never invert lock order.
+    List<Faction> nonHostile = ThreadStaticLists<Faction>.Rent();
+    try {
       List<Faction> factions = Find.FactionManager.AllFactionsListForReading;
       for (int i = 0; i < factions.Count; i++) {
         Faction f = factions[i];
-        if (!f.HostileTo(searcherFaction) &&
-            !CanReserveDestUnlocked(dict, c, f, searcher, draftedOnly)) {
-          __result = false;
-          return false;
+        if (!f.HostileTo(searcherFaction)) {
+          nonHostile.Add(f);
         }
       }
-      __result = true;
-      return false;
+
+      PawnDestReservationLock.EnterReadLock();
+      try {
+        object? dict = _destDictGetter!(__instance);
+        if (dict == null || _destCount!(dict) == 0) {
+          __result = true;
+          return false;
+        }
+        for (int i = 0; i < nonHostile.Count; i++) {
+          if (!CanReserveDestUnlocked(
+              dict, c, nonHostile[i], searcher, draftedOnly)) {
+            __result = false;
+            return false;
+          }
+        }
+        __result = true;
+        return false;
+      } finally {
+        PawnDestReservationLock.ExitReadLock();
+      }
     } finally {
-      PawnDestReservationLock.ExitReadLock();
+      ThreadStaticLists<Faction>.Return(nonHostile);
     }
   }
 
@@ -1397,15 +1416,17 @@ internal static partial class ParallelHazardGuards {
       return true;
     }
 
+    // Biome is immutable per map; short-circuit non-vacuum maps before
+    // acquiring RoomStatsLock.
+    Map? map = __instance.Map;
+    if (map?.Biome == null || !map.Biome.inVacuum) {
+      __result = 0f;
+      __state = false;
+      return false;
+    }
+
     RoomStatsLock.EnterReadLock();
     try {
-      Map? map = __instance.Map;
-      if (map?.Biome == null || !map.Biome.inVacuum) {
-        __result = 0f;
-        __state = false;
-        return false;
-      }
-
       // Fast path for non-doorway, non-space-exposed rooms with a clean
       // exposed-count cache (avoids mutating cachedExposed* or vacuum).
       if (!__instance.IsDoorway && !__instance.TouchesMapEdge) {

@@ -209,14 +209,7 @@ internal static partial class ParallelHazardGuards {
     }
 
     int count = 0;
-    FieldInfo? mapIndexField = AccessTools.Field(
-      typeof(Thing), "mapIndexOrState");
-    if (_thingMapIndexRef == null &&
-        mapIndexField != null &&
-        mapIndexField.FieldType == typeof(sbyte)) {
-      _thingMapIndexRef =
-        AccessTools.FieldRefAccess<Thing, sbyte>("mapIndexOrState");
-    }
+    EnsureThingMapIndexRef();
 
     // Note: JobGiver_ConfigurableHostilityResponse.TryGetAttackNearbyEnemyJob
     // is already wrapped unconditionally in PatchStaticAiFindersSafety.
@@ -750,18 +743,8 @@ internal static partial class ParallelHazardGuards {
   private static Func<object, TField> CreateTypedFieldGetter<TField>(
     Type ownerType,
     FieldInfo field) {
-    var dm = new DynamicMethod(
-      $"PE_Get_{ownerType.Name}_{field.Name}",
-      typeof(TField),
-      new[] { typeof(object) },
-      typeof(ParallelHazardGuards).Module,
-      skipVisibility: true);
-    ILGenerator il = dm.GetILGenerator();
-    il.Emit(OpCodes.Ldarg_0);
-    il.Emit(OpCodes.Castclass, ownerType);
-    il.Emit(OpCodes.Ldfld, field);
-    il.Emit(OpCodes.Ret);
-    return dm.CreateDelegate<Func<object, TField>>();
+    _ = ownerType;
+    return CreateFieldGetter<object, TField>(field);
   }
 
   private static Func<object?> CreateStaticObjectFieldGetter(
