@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
 using HarmonyLib;
 using PerformanceEnhancer.Core.Parallel;
 using RimWorld;
@@ -19,6 +20,7 @@ internal static partial class ParallelHazardGuards {
 
   private static FieldInfo? _mgBeautyCurPawnField;
   private static AccessTools.FieldRef<Pawn?>? _mgBeautyCurPawnRef;
+  private static AccessTools.FieldRef<Thing, sbyte>? _thingMapIndexRef;
   private static Action<Pawn, ITrader>? _findAndTradeDoTrade;
   private static Action<Pawn>? _findAndTradeDoTradeShips;
 
@@ -178,12 +180,29 @@ internal static partial class ParallelHazardGuards {
     }
 
     int count = 0;
+    FieldInfo? mapIndexField = AccessTools.Field(
+      typeof(Thing), "mapIndexOrState");
+    if (_thingMapIndexRef == null &&
+        mapIndexField != null &&
+        mapIndexField.FieldType == typeof(sbyte)) {
+      _thingMapIndexRef =
+        AccessTools.FieldRefAccess<Thing, sbyte>("mapIndexOrState");
+    }
+
     // Note: JobGiver_ConfigurableHostilityResponse.TryGetAttackNearbyEnemyJob
     // is already wrapped unconditionally in PatchStaticAiFindersSafety.
-    count += PatchAllWrappedSimulationLock(
+    // Validate pawn/driver/job state lock-free before acquiring
+    // SimulationLock, then re-validate under the lock so concurrent Kill,
+    // DeSpawn, Destroy, or job transitions between DriverTickInterval's
+    // lock-free staleness check and CheckForAutoAttack never throw NREs
+    // on torn-down components (e.g. pawn.stances, pawn.Map, driver.job).
+    count += PatchWrappedGuardByName(
       harmony,
       typeof(JobDriver_Wait),
-      "CheckForAutoAttack");
+      "CheckForAutoAttack",
+      Type.EmptyTypes,
+      nameof(PrefixCheckForAutoAttack),
+      nameof(ExitSimulationLock));
     if (mvcf != null) {
       count += PatchMethodsWrappedSimulationLock(
         harmony,
@@ -193,6 +212,68 @@ internal static partial class ParallelHazardGuards {
         "BestShootTargetFromCurrentPosition_Replacement");
     }
     return count;
+  }
+
+  private static bool PrefixCheckForAutoAttack(
+    JobDriver_Wait? __instance,
+    out bool __state) {
+    if (!ParallelTickContext.IsWorkerThread) {
+      __state = false;
+      return true;
+    }
+
+    // Lock-free fast exit so dead, despawned, torn-down, or stale-job
+    // pawns never contend on SimulationLock.
+    if (!IsAutoAttackDriverValid(__instance, requireMapCheck: false)) {
+      __state = false;
+      return false;
+    }
+
+    SimulationLock.Enter();
+    __state = true;
+    // Re-validate under SimulationLock to close the TOCTOU window
+    // against concurrent Kill/DeSpawn/Destroy/StartJob/EndCurrentJob.
+    if (!IsAutoAttackDriverValid(__instance, requireMapCheck: true)) {
+      return false;
+    }
+    return true;
+  }
+
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  private static bool IsAutoAttackDriverValid(
+    JobDriver_Wait? driver,
+    bool requireMapCheck) {
+    if (driver == null || driver.ended) {
+      return false;
+    }
+    Job? job = driver.job;
+    Pawn? pawn = driver.pawn;
+    if (job == null || pawn == null) {
+      return false;
+    }
+
+    // Read mapIndexOrState once outside SimulationLock to avoid
+    // Thing.get_Map()'s double-read ArgumentOutOfRangeException race.
+    if (_thingMapIndexRef != null && _thingMapIndexRef(pawn) < 0) {
+      return false;
+    }
+    if (requireMapCheck && (!pawn.Spawned || pawn.Map == null)) {
+      return false;
+    }
+
+    Pawn_HealthTracker? health = pawn.health;
+    Pawn_StanceTracker? stances = pawn.stances;
+    if (health == null ||
+        health.hediffSet == null ||
+        health.Dead ||
+        pawn.kindDef == null ||
+        stances == null ||
+        stances.stunner == null ||
+        stances.curStance == null) {
+      return false;
+    }
+
+    return pawn.CurJob == job;
   }
 
   // ---- MVCF.Utilities.ManagedVerbUtility.ManagedVerb ----
