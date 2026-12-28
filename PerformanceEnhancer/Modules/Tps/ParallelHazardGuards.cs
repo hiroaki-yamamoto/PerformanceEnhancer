@@ -126,6 +126,7 @@ internal static partial class ParallelHazardGuards {
     count += PatchJobSearchOptimisticSafety(harmony);
     count += PatchJobAndResourceSafety(harmony);
     count += PatchSimplePoolSafety(harmony);
+    count += PatchThoughtConcurrentSafety(harmony);
     count += PatchMechanitorAndRelationsSafety(harmony);
     count += PatchForeignModSafety(harmony);
     return count;

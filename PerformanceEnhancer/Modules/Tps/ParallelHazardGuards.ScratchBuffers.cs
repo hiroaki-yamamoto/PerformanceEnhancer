@@ -74,6 +74,8 @@ internal static partial class ParallelHazardGuards {
   private static List<ThingDefCount>? _vanillaInvTmpItemsToKeep;
   private static List<ThinkNode>? _vanillaPrioritySorterWorking;
   private static List<ThinkNode>? _vanillaThinkNodeRandomTemp;
+  private static List<KeyValuePair<DamageDef, int>>?
+    _vanillaStunTmpAdaptationTicksLeft;
   private static FieldInfo? _growerWantedPlantDefField;
   private static AccessTools.FieldRef<ThingDef?>? _growerWantedPlantDefRef;
 
@@ -183,6 +185,9 @@ internal static partial class ParallelHazardGuards {
   private static List<ThinkNode>? _workerPrioritySorterWorking;
   [ThreadStatic]
   private static List<ThinkNode>? _workerThinkNodeRandomTemp;
+  [ThreadStatic]
+  private static List<KeyValuePair<DamageDef, int>>?
+    _workerStunTmpAdaptationTicksLeft;
   [ThreadStatic]
   private static ThingDef? _workerWantedPlantDef;
 
@@ -392,6 +397,12 @@ internal static partial class ParallelHazardGuards {
       ref _vanillaThinkNodeRandomTemp,
       nameof(GetThinkNodeRandomTemp), builder);
 
+    Type stunHandler = typeof(StunHandler);
+    TryBindScratch<List<KeyValuePair<DamageDef, int>>>(
+      stunHandler, "tmpAdaptationTicksLeft",
+      ref _vanillaStunTmpAdaptationTicksLeft,
+      nameof(GetStunTmpAdaptationTicksLeft), builder);
+
     Volatile.Write(ref _scratchFieldMap, builder.ToFrozenDictionary());
 
     Type patch = typeof(ParallelHazardGuards);
@@ -442,7 +453,8 @@ internal static partial class ParallelHazardGuards {
         new[] { typeof(IntVec3), typeof(Map) }),
       (beauty, nameof(BeautyUtility.FillBeautyRelevantCells),
         new[] { typeof(IntVec3), typeof(Map) }),
-      (invTracker, "get_FirstUnloadableThing", Type.EmptyTypes));
+      (invTracker, "get_FirstUnloadableThing", Type.EmptyTypes),
+      (stunHandler, nameof(StunHandler.StunHandlerTick), Type.EmptyTypes));
 
     // Overload-wide scratch-buffer targets
     count += PatchAllScratchOverloads(
@@ -574,6 +586,7 @@ internal static partial class ParallelHazardGuards {
     ClearList(_workerApparelTmpApparel);
     ClearList(_workerInvTmpThingList);
     ClearList(_workerInvTmpItemsToKeep);
+    ClearList(_workerStunTmpAdaptationTicksLeft);
     _workerWantedPlantDef = null;
   }
 
@@ -1047,6 +1060,13 @@ internal static partial class ParallelHazardGuards {
     ParallelTickContext.IsWorkerThread
       ? (_workerThinkNodeRandomTemp ??= new List<ThinkNode>())
       : _vanillaThinkNodeRandomTemp!;
+
+  private static List<KeyValuePair<DamageDef, int>>
+    GetStunTmpAdaptationTicksLeft() =>
+    ParallelTickContext.IsWorkerThread
+      ? (_workerStunTmpAdaptationTicksLeft ??=
+        new List<KeyValuePair<DamageDef, int>>())
+      : _vanillaStunTmpAdaptationTicksLeft!;
 
   private readonly record struct ScratchListFrame(
     bool Active,

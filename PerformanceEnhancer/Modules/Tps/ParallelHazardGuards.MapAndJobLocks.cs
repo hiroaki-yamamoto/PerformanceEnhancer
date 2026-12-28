@@ -162,44 +162,9 @@ internal static partial class ParallelHazardGuards {
       nameof(WealthWatcher.ForceRecount),
       "CalculateWealthFloors");
 
-    // 8. SituationalThoughtHandler (serialized on SimulationLock to prevent
-    // cycles with MapPawns/Room/WealthWatcher and cross-handler stripes)
-    Type sit = typeof(SituationalThoughtHandler);
-    count += PatchMethodsWrappedSimulationLock(
-      harmony,
-      sit,
-      "UpdateAllMoodThoughts",
-      nameof(SituationalThoughtHandler.AppendMoodThoughts));
-    count += PatchWrappedSimulationLock(
-      harmony, sit, "RemoveExpiredThoughtsFromCache", Type.EmptyTypes);
-    count += PatchWrappedSimulationLock(
-      harmony, sit, "CheckRecalculateSocialThoughts",
-      new[] { typeof(Pawn) });
-    count += PatchWrappedSimulationLock(
-      harmony, sit,
-      nameof(SituationalThoughtHandler.Notify_SituationalThoughtsDirty),
-      Type.EmptyTypes);
-
-    // 9. MemoryThoughtHandler (serialized on SimulationLock to prevent
-    // cycles with SituationalThoughtHandler, WealthWatcher, and Room)
-    Type mem = typeof(MemoryThoughtHandler);
-    count += PatchWrappedSimulationLock(
-      harmony, mem, nameof(MemoryThoughtHandler.TryGainMemoryFast),
-      new[] { typeof(ThoughtDef), typeof(Precept) });
-    count += PatchWrappedSimulationLock(
-      harmony, mem, nameof(MemoryThoughtHandler.TryGainMemoryFast),
-      new[] { typeof(ThoughtDef), typeof(int), typeof(Precept) });
-    count += PatchWrappedSimulationLock(
-      harmony, mem, nameof(MemoryThoughtHandler.TryGainMemory),
-      new[] { typeof(ThoughtDef), typeof(Pawn), typeof(Precept) });
-    count += PatchWrappedSimulationLock(
-      harmony, mem, nameof(MemoryThoughtHandler.TryGainMemory),
-      new[] { typeof(Thought_Memory), typeof(Pawn) });
-    count += PatchWrappedSimulationLock(
-      harmony, mem, nameof(MemoryThoughtHandler.RemoveMemory),
-      new[] { typeof(Thought_Memory) });
-    count += PatchWrappedSimulationLock(
-      harmony, mem, "RemoveExpiredMemories", Type.EmptyTypes);
+    // 8 & 9. SituationalThoughtHandler & MemoryThoughtHandler
+    // (patched in ParallelHazardGuards.Thoughts.cs with wait-free COW for
+    // MemoryThoughtHandler.memories).
 
     // 10. PawnRenderTree (dynamicNodeTypeInstances + virtual node hooks)
     count += PatchAllWrappedSimulationLock(
@@ -453,11 +418,34 @@ internal static partial class ParallelHazardGuards {
     count += PatchAllWrappedSimulationLock(
       harmony, typeof(JobUtility), nameof(JobUtility.TryStartErrorRecoverJob));
 
-    // GenSpawn.Spawn (First/Last priority covers foreign prefixes/postfixes
-    // such as Replace_Stuff.NewThing.TransferSettings and unguarded callers
-    // like MoteMaker.MakeInteractionOverlay -> GenSpawn.Spawn).
+    // GenSpawn.Spawn / Wipe* (First/Last priority covers foreign
+    // prefixes/postfixes such as Replace_Stuff.NewThing.TransferSettings,
+    // UltimateGeneMachine.UGMSpawnGuard, and unguarded callers like
+    // MoteMaker.MakeInteractionOverlay -> GenSpawn.Spawn).
     count += PatchAllWrappedSimulationLock(
       harmony, typeof(GenSpawn), nameof(GenSpawn.Spawn));
+    count += PatchAllWrappedSimulationLock(
+      harmony, typeof(GenSpawn), nameof(GenSpawn.WipeExistingThings));
+    count += PatchAllWrappedSimulationLock(
+      harmony,
+      typeof(GenSpawn),
+      nameof(GenSpawn.WipeAndRefundExistingThings));
+
+    // Blueprint.TryReplaceWithSolidThing (multiple haulers/builders can
+    // reach the same blueprint on the same tick; serialize replacement and
+    // skip already-destroyed/despawned blueprints so workers never invoke
+    // MakeSolidThing or GenSpawn.WipeExistingThings with map == null).
+    count += PatchWrappedGuardByName(
+      harmony,
+      typeof(Blueprint),
+      nameof(Blueprint.TryReplaceWithSolidThing),
+      new[] {
+        typeof(Pawn),
+        typeof(Thing).MakeByRefType(),
+        typeof(bool).MakeByRefType()
+      },
+      nameof(PrefixBlueprintTryReplaceWithSolidThing),
+      nameof(ExitSimulationLock));
 
     // Thing.SpawnSetup / DeSpawn / Destroy / stack mutations (First/Last
     // priority covers foreign hooks such as Pick Up And Haul or storage
@@ -670,6 +658,47 @@ internal static partial class ParallelHazardGuards {
     }
     return count;
   }
+
+  private static bool PrefixBlueprintTryReplaceWithSolidThing(
+    Blueprint? __instance,
+    ref Thing? createdThing,
+    ref bool jobEnded,
+    ref bool __result,
+    out bool __state) {
+    if (!ParallelTickContext.IsWorkerThread) {
+      __state = false;
+      return true;
+    }
+
+    // Lock-free fast exit when another worker already replaced or destroyed
+    // this blueprint before we entered TryReplaceWithSolidThing.
+    if (!CanReplaceBlueprint(__instance)) {
+      createdThing = null;
+      jobEnded = false;
+      __result = false;
+      __state = false;
+      return false;
+    }
+
+    SimulationLock.Enter();
+    __state = true;
+    // Re-validate under SimulationLock to close the TOCTOU window between
+    // MakeSolidThingFromBlueprintIfNecessary's Destroyed check and here.
+    if (!CanReplaceBlueprint(__instance)) {
+      createdThing = null;
+      jobEnded = false;
+      __result = false;
+      return false;
+    }
+    return true;
+  }
+
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  private static bool CanReplaceBlueprint(Blueprint? blueprint) =>
+    blueprint != null &&
+    !blueprint.Destroyed &&
+    blueprint.Spawned &&
+    blueprint.Map != null;
 
   private static bool PrefixVerbTryCastNextBurstShot(
     Verb __instance,

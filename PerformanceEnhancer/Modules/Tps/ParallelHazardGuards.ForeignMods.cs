@@ -43,6 +43,7 @@ internal static partial class ParallelHazardGuards {
     count += PatchMoreMechanoidsWorkModesSafety(harmony);
     count += PatchFindAndTradeSafety(harmony);
     count += PatchBulkLoadForTransportersSafety(harmony);
+    count += PatchUltimateGeneMachineSafety(harmony);
     return count;
   }
 
@@ -612,5 +613,23 @@ internal static partial class ParallelHazardGuards {
     }
 
     return count;
+  }
+
+  // ---- UltimateGeneMachine (BuBuGarlic.UltimateGeneMachine) ----
+
+  private static int PatchUltimateGeneMachineSafety(Harmony harmony) {
+    Type? spawnGuard = AccessTools.TypeByName(
+      "UltimateGeneMachine.UGMSpawnGuard");
+    if (spawnGuard == null) {
+      return 0;
+    }
+    // Push/Pop/MoveCratesAside run inside GenSpawn.Wipe*, which is already
+    // wrapped in SimulationLock; guard IsGuarded so external crate placement
+    // predicates cannot read the shared static stack list concurrently.
+    return PatchWrappedSimulationLock(
+      harmony,
+      spawnGuard,
+      "IsGuarded",
+      new[] { typeof(Map), typeof(IntVec3) });
   }
 }

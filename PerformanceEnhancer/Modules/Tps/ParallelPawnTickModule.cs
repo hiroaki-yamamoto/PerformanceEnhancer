@@ -92,6 +92,8 @@ public sealed class ParallelPawnTickModule : PatchModuleBase {
     "Pawn_PathFollower",
     "LongEventHandler",
     "GenSpawn",
+    "Blueprint",
+    "UltimateGeneMachine",
     "Replace_Stuff",
     "Pawn_WorkSettings",
     "WorkRoles",
@@ -114,7 +116,8 @@ public sealed class ParallelPawnTickModule : PatchModuleBase {
     "MechanitorUtility",
     "MechanitorControlGroup",
     "JobDriver",
-    "JobUtility"
+    "JobUtility",
+    "StunHandler"
   };
 
   /// <summary>
