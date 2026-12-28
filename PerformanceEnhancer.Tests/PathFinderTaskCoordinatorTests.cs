@@ -143,77 +143,88 @@ public sealed class PathFinderTaskCoordinatorTests {
     using var coord =
       new PathFinderTaskCoordinator<DisposableBox, DisposableBox,
         DisposableBox>();
+    using var overlapBarrier = new Barrier(threads);
 
     int snapshotEpoch = 0;
     int nextId = 0;
 
-    Task[] tasks = Enumerable.Range(0, threads).Select(t => Task.Run(() => {
-      for (int i = 0; i < itersPerThread; i++) {
-        int desiredEpoch = i / 10;
-        using var lease = coord.Rent(
-          () => new DisposableBox(Interlocked.Increment(ref nextId)),
-          () => new DisposableBox(Interlocked.Increment(ref nextId)),
-          () => new DisposableBox(Interlocked.Increment(ref nextId)));
+    // Dedicated threads avoid ThreadPool starvation on low-vCPU CI runners
+    // when all workers synchronize on overlapBarrier.
+    Task[] tasks = Enumerable.Range(0, threads).Select(t =>
+      Task.Factory.StartNew(() => {
+        for (int i = 0; i < itersPerThread; i++) {
+          int desiredEpoch = i / 10;
+          using var lease = coord.Rent(
+            () => new DisposableBox(Interlocked.Increment(ref nextId)),
+            () => new DisposableBox(Interlocked.Increment(ref nextId)),
+            () => new DisposableBox(Interlocked.Increment(ref nextId)));
 
-        bool holdingDataRead = false;
-        bool holdingSimLock = false;
-        try {
-          simLock.Enter();
-          holdingSimLock = true;
-          coord.DataLock.EnterReadLock();
-          holdingDataRead = true;
-
-          if (Volatile.Read(ref snapshotEpoch) >= desiredEpoch) {
-            coord.RecordReadFastPathHit();
-          } else {
-            coord.DataLock.ExitReadLock();
-            holdingDataRead = false;
-
-            coord.DataLock.EnterWriteLock();
-            try {
-              if (Volatile.Read(ref snapshotEpoch) < desiredEpoch) {
-                Volatile.Write(ref snapshotEpoch, desiredEpoch);
-              }
-              coord.RecordPrepRefresh();
-            } finally {
-              coord.DataLock.ExitWriteLock();
-            }
-
+          bool holdingDataRead = false;
+          bool holdingSimLock = false;
+          try {
+            simLock.Enter();
+            holdingSimLock = true;
             coord.DataLock.EnterReadLock();
             holdingDataRead = true;
-          }
 
-          simLock.Exit();
-          holdingSimLock = false;
+            if (Volatile.Read(ref snapshotEpoch) >= desiredEpoch) {
+              coord.RecordReadFastPathHit();
+            } else {
+              coord.DataLock.ExitReadLock();
+              holdingDataRead = false;
 
-          // Concurrent leaf locks remain usable while DataLock.Read is held.
-          coord.DeltaLock.Enter();
-          try {
-          } finally {
-            coord.DeltaLock.Exit();
-          }
-          coord.QueueLock.Enter();
-          try {
-          } finally {
-            coord.QueueLock.Exit();
-          }
+              coord.DataLock.EnterWriteLock();
+              try {
+                if (Volatile.Read(ref snapshotEpoch) < desiredEpoch) {
+                  Volatile.Write(ref snapshotEpoch, desiredEpoch);
+                }
+                coord.RecordPrepRefresh();
+              } finally {
+                coord.DataLock.ExitWriteLock();
+              }
 
-          coord.RecordSearchStart();
-          try {
-            Thread.SpinWait(20_000);
-          } finally {
-            coord.RecordSearchEnd();
-          }
-        } finally {
-          if (holdingDataRead) {
-            coord.DataLock.ExitReadLock();
-          }
-          if (holdingSimLock) {
+              coord.DataLock.EnterReadLock();
+              holdingDataRead = true;
+            }
+
             simLock.Exit();
+            holdingSimLock = false;
+
+            // Concurrent leaf locks remain usable while DataLock.Read is held.
+            coord.DeltaLock.Enter();
+            try {
+            } finally {
+              coord.DeltaLock.Exit();
+            }
+            coord.QueueLock.Enter();
+            try {
+            } finally {
+              coord.QueueLock.Exit();
+            }
+
+            coord.RecordSearchStart();
+            try {
+              if (i % 10 == 0) {
+                // Force deterministic overlap at each epoch boundary (before
+                // any worker can advance to the next write-lock refresh).
+                Assert.True(
+                  overlapBarrier.SignalAndWait(TimeSpan.FromSeconds(5)));
+              }
+              Thread.SpinWait(20_000);
+            } finally {
+              coord.RecordSearchEnd();
+            }
+          } finally {
+            if (holdingDataRead) {
+              coord.DataLock.ExitReadLock();
+            }
+            if (holdingSimLock) {
+              simLock.Exit();
+            }
           }
         }
-      }
-    })).ToArray();
+      }, CancellationToken.None, TaskCreationOptions.LongRunning,
+      TaskScheduler.Default)).ToArray();
 
     await Task.WhenAll(tasks);
 
@@ -221,15 +232,7 @@ public sealed class PathFinderTaskCoordinatorTests {
     Assert.True(coord.TotalReadFastPathHits > 0);
     Assert.True(coord.TotalPrepRefreshes > 0);
     Assert.Equal(0, coord.ActiveSearches);
-    if (Environment.ProcessorCount >= 2) {
-      Console.WriteLine(
-        "Environment.ProcessorCount: {0}", Environment.ProcessorCount
-      );
-      Console.WriteLine(
-        "coord.PeakConcurrentSearches: {0}", coord.PeakConcurrentSearches
-      );
-      Assert.True(coord.PeakConcurrentSearches >= 2);
-    }
+    Assert.True(coord.PeakConcurrentSearches >= 2);
   }
 
   [Fact]
