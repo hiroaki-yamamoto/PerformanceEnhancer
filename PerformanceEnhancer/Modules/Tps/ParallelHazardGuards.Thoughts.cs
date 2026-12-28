@@ -680,11 +680,11 @@ internal static partial class ParallelHazardGuards {
 
   private static bool PrefixAppendMoodThoughtsAll(
     SituationalThoughtHandler? __instance,
-    List<Thought>? thoughts) {
+    List<Thought>? outThoughts) {
     if (!_sitMoodFastPath ||
         !ParallelTickContext.IsWorkerThread ||
         __instance == null ||
-        thoughts == null) {
+        outThoughts == null) {
       return true;
     }
 
@@ -696,7 +696,7 @@ internal static partial class ParallelHazardGuards {
         coord.TryGetActiveMoodSnapshot(out List<Thought_Situational>? snap) &&
         snap != null) {
       for (int i = 0; i < snap.Count; i++) {
-        thoughts.Add(snap[i]);
+        outThoughts.Add(snap[i]);
       }
       return false;
     }
@@ -705,7 +705,7 @@ internal static partial class ParallelHazardGuards {
 
     if (coord.TryGetActiveMoodSnapshot(out snap) && snap != null) {
       for (int i = 0; i < snap.Count; i++) {
-        thoughts.Add(snap[i]);
+        outThoughts.Add(snap[i]);
       }
       return false;
     }
@@ -718,7 +718,7 @@ internal static partial class ParallelHazardGuards {
       for (int i = 0; i < live.Count; i++) {
         Thought_Situational t = live[i];
         if (t.Active) {
-          thoughts.Add(t);
+          outThoughts.Add(t);
         }
       }
     } finally {
@@ -973,16 +973,16 @@ internal static partial class ParallelHazardGuards {
   private static bool PrefixAppendSocialThoughts(
     SituationalThoughtHandler? __instance,
     Pawn? otherPawn,
-    List<ISocialThought>? thoughts) {
+    List<ISocialThought>? outThoughts) {
     if (!_sitSocialFastPath ||
         !ParallelTickContext.IsWorkerThread ||
         __instance == null ||
         otherPawn == null ||
-        thoughts == null) {
+        outThoughts == null) {
       return true;
     }
 
-    RecalculateOrReadSocialOptimistic(__instance, otherPawn, thoughts);
+    RecalculateOrReadSocialOptimistic(__instance, otherPawn, outThoughts);
     return false;
   }
 
