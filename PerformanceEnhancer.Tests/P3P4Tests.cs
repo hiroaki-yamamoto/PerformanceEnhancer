@@ -508,4 +508,83 @@ public sealed class P3P4Tests {
       Assert.Equal(1f + (key + 1) * 0.5f, val);
     });
   }
+
+  [Fact]
+  public void ComputeChunkSizeAdaptsSmoothlyAndClampsToBounds() {
+    Assert.Equal(1, ParallelPawnDispatcher.ComputeChunkSize(0, 4));
+    Assert.Equal(1, ParallelPawnDispatcher.ComputeChunkSize(-5, 4));
+    Assert.Equal(1, ParallelPawnDispatcher.ComputeChunkSize(500, 1));
+
+    // Small batches stay on single-item claiming.
+    Assert.Equal(1, ParallelPawnDispatcher.ComputeChunkSize(32, 2));
+    Assert.Equal(1, ParallelPawnDispatcher.ComputeChunkSize(32, 4));
+    Assert.Equal(1, ParallelPawnDispatcher.ComputeChunkSize(64, 8));
+    Assert.Equal(1, ParallelPawnDispatcher.ComputeChunkSize(128, 16));
+
+    // Mid-size ramp with 4 participants.
+    Assert.Equal(3, ParallelPawnDispatcher.ComputeChunkSize(48, 4));
+    Assert.Equal(4, ParallelPawnDispatcher.ComputeChunkSize(64, 4));
+    Assert.Equal(6, ParallelPawnDispatcher.ComputeChunkSize(100, 4));
+    Assert.Equal(
+      ParallelPawnDispatcher.MaxChunkSize,
+      ParallelPawnDispatcher.ComputeChunkSize(128, 4));
+
+    // High participant count ramp and clamping.
+    Assert.Equal(4, ParallelPawnDispatcher.ComputeChunkSize(256, 16));
+    Assert.Equal(
+      ParallelPawnDispatcher.MaxChunkSize,
+      ParallelPawnDispatcher.ComputeChunkSize(512, 16));
+    Assert.Equal(
+      ParallelPawnDispatcher.MaxChunkSize,
+      ParallelPawnDispatcher.ComputeChunkSize(int.MaxValue, 8));
+  }
+
+  [Fact]
+  public void ParallelPawnDispatcherProcessesLargeChunkedBatchesExactlyOnce() {
+    ParallelTickContext.ResetStats();
+    var queue = new DeferredCommitQueue();
+    const int count = 1024;
+    int[] items = Enumerable.Range(0, count).ToArray();
+    int[] typedHits = new int[count];
+    int[] indexedHits = new int[count];
+    int typedErrors = 0;
+    int indexedErrors = 0;
+    int cores = Math.Max(2, Environment.ProcessorCount);
+
+    bool typedParallel = ParallelPawnDispatcher.Dispatch(
+      items,
+      tick: 900,
+      maxDegreeOfParallelism: cores,
+      idSelector: static x => x,
+      action: x => {
+        Interlocked.Increment(ref typedHits[x]);
+        if (x % 17 == 0) {
+          throw new InvalidOperationException($"typed-{x}");
+        }
+      },
+      commitQueue: queue,
+      onError: _ => typedErrors++);
+
+    bool indexedParallel = ParallelPawnDispatcher.DispatchIndexed(
+      count,
+      tick: 901,
+      maxDegreeOfParallelism: cores,
+      action: i => {
+        Interlocked.Increment(ref indexedHits[i]);
+        if (i % 19 == 0) {
+          throw new InvalidOperationException($"indexed-{i}");
+        }
+      },
+      commitQueue: queue,
+      onError: _ => indexedErrors++);
+
+    Assert.True(typedParallel);
+    Assert.True(indexedParallel);
+    Assert.Equal((count + 16) / 17, typedErrors);
+    Assert.Equal((count + 18) / 19, indexedErrors);
+    for (int i = 0; i < count; i++) {
+      Assert.Equal(1, typedHits[i]);
+      Assert.Equal(1, indexedHits[i]);
+    }
+  }
 }

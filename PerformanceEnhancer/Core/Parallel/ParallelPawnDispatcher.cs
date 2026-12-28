@@ -1,3 +1,6 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+
 namespace PerformanceEnhancer.Core.Parallel;
 
 /// <summary>
@@ -13,6 +16,41 @@ public static class ParallelPawnDispatcher {
   /// so tiny colonies avoid barrier overhead.
   /// </summary>
   public const int MinItemsForParallel = 4;
+
+  /// <summary>
+  /// Maximum number of items a worker may claim in a single atomic
+  /// operation during adaptive chunking.
+  /// </summary>
+  public const int MaxChunkSize = 8;
+
+  /// <summary>
+  /// Computes an adaptive chunk size in <c>[1, MaxChunkSize]</c> from the
+  /// estimated remaining items and active participant count so large
+  /// lightweight batches amortize atomic contention while small and tail
+  /// batches retain single-item work stealing.
+  /// </summary>
+  /// <param name="remaining">Estimated remaining item count.</param>
+  /// <param name="participants">
+  /// Active participants including the calling thread.
+  /// </param>
+  /// <returns>Chunk size clamped to <c>[1, MaxChunkSize]</c>.</returns>
+  internal static int ComputeChunkSize(int remaining, int participants) {
+    if (remaining <= 0 || participants <= 1) {
+      return 1;
+    }
+    // Keep small batches and tails on single-item claiming so a blocked
+    // straggler never traps sibling items inside the same chunk.
+    long p = participants;
+    long singleItemThreshold = Math.Max(32L, p * 8L);
+    if (remaining <= singleItemThreshold) {
+      return 1;
+    }
+    long chunk = remaining / (p * 4L);
+    if (chunk <= 1) {
+      return 1;
+    }
+    return chunk < MaxChunkSize ? (int)chunk : MaxChunkSize;
+  }
 
   /// <summary>
   /// Runs <paramref name="action"/> across <paramref name="items"/> using up
@@ -112,11 +150,19 @@ public static class ParallelPawnDispatcher {
       return false;
     }
 
+    int participants = Math.Min(count, maxDegreeOfParallelism);
     TypedBatch<T> batch = TypedBatch<T>.Shared;
     batch.Configure(
-      items, count, batchId, tick, idSelector, action, commitQueue, onError);
+      items,
+      count,
+      batchId,
+      tick,
+      participants,
+      idSelector,
+      action,
+      commitQueue,
+      onError);
     try {
-      int participants = Math.Min(count, maxDegreeOfParallelism);
       WorkerPool.Execute(batch, participants);
     } finally {
       batch.Clear();
@@ -194,10 +240,11 @@ public static class ParallelPawnDispatcher {
       return false;
     }
 
+    int participants = Math.Min(count, maxDegreeOfParallelism);
     IndexedBatch batch = IndexedBatch.Shared;
-    batch.Configure(count, batchId, tick, action, commitQueue, onError);
+    batch.Configure(
+      count, batchId, tick, participants, action, commitQueue, onError);
     try {
-      int participants = Math.Min(count, maxDegreeOfParallelism);
       WorkerPool.Execute(batch, participants);
     } finally {
       batch.Clear();
@@ -228,9 +275,50 @@ public static class ParallelPawnDispatcher {
   }
 
   /// <summary>
-  /// Reusable zero-allocation work batch claiming items dynamically one at a
-  /// time via <see cref="Interlocked.Increment(ref int)"/> so slow items
-  /// never stall peer workers behind coarse range chunks.
+  /// Cache-line-isolated wait-free index counter that claims adaptive chunks
+  /// via a single atomic <see cref="Interlocked.Add(ref long, long)"/>
+  /// without false sharing against read-only batch configuration fields.
+  /// </summary>
+  [StructLayout(LayoutKind.Explicit, Size = 128)]
+  private struct ChunkIndexCounter {
+    [FieldOffset(64)]
+    private long _value;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void Reset() => Volatile.Write(ref _value, 0);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool TryClaimRange(
+      int count,
+      int participants,
+      out int start,
+      out int endExclusive) {
+      long current = Volatile.Read(ref _value);
+      if (current >= count) {
+        start = 0;
+        endExclusive = 0;
+        return false;
+      }
+      int remaining = (int)(count - current);
+      int chunk = ComputeChunkSize(remaining, participants);
+      long end = Interlocked.Add(ref _value, chunk);
+      long begin = end - chunk;
+      if (begin >= count) {
+        start = 0;
+        endExclusive = 0;
+        return false;
+      }
+      start = (int)begin;
+      endExclusive = end > count ? count : (int)end;
+      return true;
+    }
+  }
+
+  /// <summary>
+  /// Reusable zero-allocation work batch claiming adaptive chunks of items
+  /// via wait-free <see cref="ChunkIndexCounter"/> so large lightweight
+  /// batches avoid cache-line bouncing while tails keep fine-grained work
+  /// stealing.
   /// </summary>
   private sealed class TypedBatch<T> : ParallelWorkerPool.IWorkBatch {
     // Only one parallel batch executes at a time (guarded by
@@ -242,17 +330,19 @@ public static class ParallelPawnDispatcher {
     private int _count;
     private long _batchId;
     private int _tick;
+    private int _participants;
     private Func<T, int>? _idSelector;
     private Action<T>? _action;
     private DeferredCommitQueue? _commitQueue;
     private Action<Exception>? _onError;
-    private int _nextIndex;
+    private ChunkIndexCounter _nextIndex;
 
     public void Configure(
       IReadOnlyList<T> items,
       int count,
       long batchId,
       int tick,
+      int participants,
       Func<T, int> idSelector,
       Action<T> action,
       DeferredCommitQueue commitQueue,
@@ -261,16 +351,18 @@ public static class ParallelPawnDispatcher {
       _count = count;
       _batchId = batchId;
       _tick = tick;
+      _participants = participants;
       _idSelector = idSelector;
       _action = action;
       _commitQueue = commitQueue;
       _onError = onError;
-      Volatile.Write(ref _nextIndex, -1);
+      _nextIndex.Reset();
     }
 
     public void Clear() {
       _items = null;
       _count = 0;
+      _participants = 0;
       _idSelector = null;
       _action = null;
       _commitQueue = null;
@@ -292,26 +384,25 @@ public static class ParallelPawnDispatcher {
       int count = _count;
       long batchId = _batchId;
       int tick = _tick;
+      int participants = _participants;
       Action<Exception>? onError = _onError;
 
-      while (true) {
-        int index = Interlocked.Increment(ref _nextIndex);
-        if (index >= count) {
-          break;
-        }
-
-        T item = items[index];
-        int entityId = idSelector(item);
-        ParallelTickContext.EnterWorker(batchId, tick, entityId);
-        try {
-          action(item);
-        } catch (Exception ex) {
-          ParallelTickContext.RecordError();
-          if (onError != null) {
-            commitQueue.Enqueue(() => onError(ex));
+      while (_nextIndex.TryClaimRange(
+          count, participants, out int start, out int endExclusive)) {
+        for (int index = start; index < endExclusive; index++) {
+          T item = items[index];
+          int entityId = idSelector(item);
+          ParallelTickContext.EnterWorker(batchId, tick, entityId);
+          try {
+            action(item);
+          } catch (Exception ex) {
+            ParallelTickContext.RecordError();
+            if (onError != null) {
+              commitQueue.Enqueue(() => onError(ex));
+            }
+          } finally {
+            ParallelTickContext.ExitWorker();
           }
-        } finally {
-          ParallelTickContext.ExitWorker();
         }
       }
     }
@@ -319,7 +410,7 @@ public static class ParallelPawnDispatcher {
 
   /// <summary>
   /// Reusable zero-allocation work batch executing an indexed delegate across
-  /// <c>[0, count)</c> with wait-free atomic index claiming.
+  /// <c>[0, count)</c> with wait-free adaptive chunk claiming.
   /// </summary>
   private sealed class IndexedBatch : ParallelWorkerPool.IWorkBatch {
     public static readonly IndexedBatch Shared = new();
@@ -327,29 +418,33 @@ public static class ParallelPawnDispatcher {
     private int _count;
     private long _batchId;
     private int _tick;
+    private int _participants;
     private Action<int>? _action;
     private DeferredCommitQueue? _commitQueue;
     private Action<Exception>? _onError;
-    private int _nextIndex;
+    private ChunkIndexCounter _nextIndex;
 
     public void Configure(
       int count,
       long batchId,
       int tick,
+      int participants,
       Action<int> action,
       DeferredCommitQueue commitQueue,
       Action<Exception>? onError) {
       _count = count;
       _batchId = batchId;
       _tick = tick;
+      _participants = participants;
       _action = action;
       _commitQueue = commitQueue;
       _onError = onError;
-      Volatile.Write(ref _nextIndex, -1);
+      _nextIndex.Reset();
     }
 
     public void Clear() {
       _count = 0;
+      _participants = 0;
       _action = null;
       _commitQueue = null;
       _onError = null;
@@ -365,24 +460,23 @@ public static class ParallelPawnDispatcher {
       int count = _count;
       long batchId = _batchId;
       int tick = _tick;
+      int participants = _participants;
       Action<Exception>? onError = _onError;
 
-      while (true) {
-        int index = Interlocked.Increment(ref _nextIndex);
-        if (index >= count) {
-          break;
-        }
-
-        ParallelTickContext.EnterWorker(batchId, tick, index);
-        try {
-          action(index);
-        } catch (Exception ex) {
-          ParallelTickContext.RecordError();
-          if (onError != null) {
-            commitQueue.Enqueue(() => onError(ex));
+      while (_nextIndex.TryClaimRange(
+          count, participants, out int start, out int endExclusive)) {
+        for (int index = start; index < endExclusive; index++) {
+          ParallelTickContext.EnterWorker(batchId, tick, index);
+          try {
+            action(index);
+          } catch (Exception ex) {
+            ParallelTickContext.RecordError();
+            if (onError != null) {
+              commitQueue.Enqueue(() => onError(ex));
+            }
+          } finally {
+            ParallelTickContext.ExitWorker();
           }
-        } finally {
-          ParallelTickContext.ExitWorker();
         }
       }
     }
