@@ -61,6 +61,7 @@ internal static partial class ParallelHazardGuards {
   private static Func<object, Toil?>? _getPlaceHauledToil;
   private static Func<object, Toil?>? _getPlacedThingsToil;
   private static Func<object, TargetIndex>? _getPlacedThingsContainerIndex;
+  private static bool _meleeThreatHasForeignPatches;
 
   private readonly struct JobDriverTickState {
     public readonly JobTickGate? Gate;
@@ -569,6 +570,7 @@ internal static partial class ParallelHazardGuards {
       verbType,
       nameof(Verb.Reset),
       Type.EmptyTypes);
+    count += PatchVerbLaunchProjectileAvailableSafety(harmony);
 
     // Pawn_CarryTracker (serializes SplitOff -> ThingOwner.TryAdd so
     // concurrent stack mutations cannot cause TryAdd to return > 0 while
@@ -1098,6 +1100,234 @@ internal static partial class ParallelHazardGuards {
     }
     return true;
   }
+
+  private static int PatchVerbLaunchProjectileAvailableSafety(
+    Harmony harmony) {
+    EnsureThingMapIndexRef();
+    int count = 0;
+
+    MethodInfo? getMeleeThreatStillThreat = AccessTools.PropertyGetter(
+      typeof(Pawn_MindState), nameof(Pawn_MindState.MeleeThreatStillThreat));
+    _meleeThreatHasForeignPatches = getMeleeThreatStillThreat != null &&
+      HarmonyPatchHelper.HasForeignPatches(getMeleeThreatStillThreat);
+    if (getMeleeThreatStillThreat != null && !_meleeThreatHasForeignPatches) {
+      harmony.Patch(
+        getMeleeThreatStillThreat,
+        prefix: new HarmonyMethod(
+          typeof(ParallelHazardGuards),
+          nameof(PrefixMeleeThreatStillThreat)) {
+          priority = Priority.First
+        });
+      count++;
+    }
+
+    count += HarmonyPatchHelper.PatchOptional(
+      harmony,
+      typeof(Verb_LaunchProjectile),
+      nameof(Verb_LaunchProjectile.Available),
+      Type.EmptyTypes,
+      typeof(ParallelHazardGuards),
+      transpiler: nameof(TranspileVerbLaunchProjectileAvailable));
+
+    return count;
+  }
+
+  private static bool PrefixMeleeThreatStillThreat(
+    Pawn_MindState? __instance,
+    ref bool __result) {
+    if (!ParallelTickContext.IsWorkerThread) {
+      return true;
+    }
+    if (__instance == null) {
+      __result = false;
+      return false;
+    }
+    Pawn? threat = Volatile.Read(ref __instance.meleeThreat);
+    Pawn? pawn = __instance.pawn;
+    if (threat == null || pawn == null) {
+      __result = false;
+      return false;
+    }
+    __result = IsMeleeThreatStillThreatSafe(
+      __instance, pawn, threat, out _, out _);
+    return false;
+  }
+
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  private static bool IsMeleeThreatAdjacentSafe(Pawn? casterPawn) {
+    if (casterPawn == null) {
+      return false;
+    }
+    Pawn_MindState? mindState = Volatile.Read(ref casterPawn.mindState);
+    if (mindState == null) {
+      return false;
+    }
+    if (!ParallelTickContext.IsWorkerThread) {
+      return mindState.MeleeThreatStillThreat &&
+        mindState.meleeThreat.Position.AdjacentTo8WayOrInside(
+          casterPawn.Position);
+    }
+    Pawn? threat = Volatile.Read(ref mindState.meleeThreat);
+    if (threat == null) {
+      return false;
+    }
+    if (_meleeThreatHasForeignPatches) {
+      if (!mindState.MeleeThreatStillThreat) {
+        return false;
+      }
+      Pawn? currentThreat = Volatile.Read(ref mindState.meleeThreat);
+      if (currentThreat == null || currentThreat != threat) {
+        return false;
+      }
+      return threat.Position.AdjacentTo8WayOrInside(casterPawn.Position);
+    }
+    if (!IsMeleeThreatStillThreatSafe(
+          mindState,
+          casterPawn,
+          threat,
+          out IntVec3 casterPos,
+          out IntVec3 threatPos)) {
+      return false;
+    }
+    return threatPos.AdjacentTo8WayOrInside(casterPos);
+  }
+
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  private static bool IsMeleeThreatStillThreatSafe(
+    Pawn_MindState mindState,
+    Pawn pawn,
+    Pawn threat,
+    out IntVec3 pawnPos,
+    out IntVec3 threatPos) {
+    pawnPos = default;
+    threatPos = default;
+    if (threat.Destroyed || pawn.Destroyed) {
+      return false;
+    }
+    TickManager? tm = Find.TickManager;
+    if (tm == null ||
+        tm.TicksGame > mindState.lastMeleeThreatHarmTick + 400) {
+      return false;
+    }
+    Map? pawnMap = GetActorMapSafe(pawn);
+    Map? threatMap = GetActorMapSafe(threat);
+    if (pawnMap == null || threatMap == null || pawnMap != threatMap) {
+      return false;
+    }
+    pawnPos = pawn.Position;
+    threatPos = threat.Position;
+    if ((float)(pawnPos - threatPos).LengthHorizontalSquared > 9f) {
+      return false;
+    }
+    // Guard components read by Pawn.ThreatDisabled and Pawn.Awake against
+    // concurrent Pawn.Kill / DeSpawn teardown without acquiring a lock.
+    Pawn_HealthTracker? threatHealth = Volatile.Read(ref threat.health);
+    if (threatHealth == null ||
+        threatHealth.hediffSet == null ||
+        threatHealth.Dead ||
+        Volatile.Read(ref threat.mindState) == null ||
+        Volatile.Read(ref threat.jobs) == null) {
+      return false;
+    }
+    if (threat.ThreatDisabled(pawn) || !threat.Awake()) {
+      return false;
+    }
+    return GenSight.LineOfSight(pawnPos, threatPos, pawnMap);
+  }
+
+  private static IEnumerable<CodeInstruction>
+    TranspileVerbLaunchProjectileAvailable(
+      IEnumerable<CodeInstruction> instructions) {
+    List<CodeInstruction> codes = instructions.ToList();
+
+    FieldInfo? mindStateField = AccessTools.Field(
+      typeof(Pawn), nameof(Pawn.mindState));
+    MethodInfo? getMeleeThreatStillThreat = AccessTools.PropertyGetter(
+      typeof(Pawn_MindState), nameof(Pawn_MindState.MeleeThreatStillThreat));
+    FieldInfo? meleeThreatField = AccessTools.Field(
+      typeof(Pawn_MindState), nameof(Pawn_MindState.meleeThreat));
+    MethodInfo? getPosition = AccessTools.PropertyGetter(
+      typeof(Thing), nameof(Thing.Position));
+    MethodInfo? adjacentMethod = AccessTools.Method(
+      typeof(GenAdj),
+      nameof(GenAdj.AdjacentTo8WayOrInside),
+      new[] { typeof(IntVec3), typeof(IntVec3) });
+
+    if (mindStateField == null ||
+        getMeleeThreatStillThreat == null ||
+        meleeThreatField == null ||
+        getPosition == null ||
+        adjacentMethod == null) {
+      return codes;
+    }
+
+    MethodInfo isMeleeThreatAdjacentSafe = HarmonyPatchHelper.RequireMethod(
+      typeof(ParallelHazardGuards), nameof(IsMeleeThreatAdjacentSafe));
+
+    int matches = 0;
+    var output = new List<CodeInstruction>(codes.Count);
+    for (int i = 0; i < codes.Count; i++) {
+      CodeInstruction cur = codes[i];
+      if (i + 11 < codes.Count &&
+          IsLdlocOpcode(cur.opcode) &&
+          codes[i + 1].opcode == OpCodes.Ldfld &&
+          Equals(codes[i + 1].operand, mindStateField) &&
+          codes[i + 2].opcode == OpCodes.Callvirt &&
+          Equals(codes[i + 2].operand, getMeleeThreatStillThreat) &&
+          IsBrfalseOpcode(codes[i + 3].opcode) &&
+          IsSameLdloc(cur, codes[i + 4]) &&
+          codes[i + 5].opcode == OpCodes.Ldfld &&
+          Equals(codes[i + 5].operand, mindStateField) &&
+          codes[i + 6].opcode == OpCodes.Ldfld &&
+          Equals(codes[i + 6].operand, meleeThreatField) &&
+          codes[i + 7].opcode == OpCodes.Callvirt &&
+          Equals(codes[i + 7].operand, getPosition) &&
+          IsSameLdloc(cur, codes[i + 8]) &&
+          codes[i + 9].opcode == OpCodes.Callvirt &&
+          Equals(codes[i + 9].operand, getPosition) &&
+          codes[i + 10].opcode == OpCodes.Call &&
+          Equals(codes[i + 10].operand, adjacentMethod) &&
+          IsBrfalseOpcode(codes[i + 11].opcode) &&
+          Equals(codes[i + 3].operand, codes[i + 11].operand) &&
+          HasNoLabelsOrBlocks(codes, i + 1, 10)) {
+        var loadCaster = cur.operand != null
+          ? new CodeInstruction(cur.opcode, cur.operand)
+          : new CodeInstruction(cur.opcode);
+        loadCaster.labels.AddRange(cur.labels);
+        loadCaster.blocks.AddRange(cur.blocks);
+        output.Add(loadCaster);
+        output.Add(new CodeInstruction(
+          OpCodes.Call, isMeleeThreatAdjacentSafe));
+        matches++;
+        i += 10;
+        continue;
+      }
+      output.Add(cur);
+    }
+
+    if (matches != 1) {
+      Log.Warning(
+        "[PerformanceEnhancer] Skipped Verb_LaunchProjectile.Available " +
+        $"transpiler due to unexpected IL pattern (matches={matches}).");
+      return codes;
+    }
+
+    return output;
+  }
+
+  private static bool IsLdlocOpcode(OpCode op) =>
+    op == OpCodes.Ldloc_0 ||
+    op == OpCodes.Ldloc_1 ||
+    op == OpCodes.Ldloc_2 ||
+    op == OpCodes.Ldloc_3 ||
+    op == OpCodes.Ldloc_S ||
+    op == OpCodes.Ldloc;
+
+  private static bool IsSameLdloc(CodeInstruction a, CodeInstruction b) =>
+    a.opcode == b.opcode && Equals(a.operand, b.operand);
+
+  private static bool IsBrfalseOpcode(OpCode op) =>
+    op == OpCodes.Brfalse || op == OpCodes.Brfalse_S;
 
   private static bool PrefixJobDriverClearToils(JobDriver __instance) {
     if (!ParallelTickContext.IsWorkerThread) {
