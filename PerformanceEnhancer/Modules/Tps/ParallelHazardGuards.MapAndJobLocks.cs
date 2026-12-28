@@ -58,6 +58,8 @@ internal static partial class ParallelHazardGuards {
   [ThreadStatic]
   private static List<IntVec3>? _workerTmpPeekCells;
 
+  private static Func<object, Toil?>? _getPlaceHauledToil;
+
   private static void ClearWorkerPeekCells() {
     List<IntVec3>? peek = _workerTmpPeekCells;
     if (peek != null && peek.Count > 0) {
@@ -533,6 +535,11 @@ internal static partial class ParallelHazardGuards {
       nameof(Pawn_CarryTracker.TryDropCarriedThing),
       nameof(Pawn_CarryTracker.DestroyCarriedThing));
 
+    // Toils_Haul closures: serialize StartCarryThing check+pickup against
+    // concurrent stack mutations, and cleanly cancel PlaceHauledThingInCell
+    // if CarriedThing was dropped/destroyed before arrival.
+    count += PatchToilsHaulSafety(harmony);
+
     // Serialize stripping and recipe ingredient calculation so concurrent
     // workers cannot interleave AnythingToStrip -> Strip, equipment/apparel/
     // inventory drops, or faction notifications on corpses/pawns.
@@ -657,6 +664,103 @@ internal static partial class ParallelHazardGuards {
       count++;
     }
     return count;
+  }
+
+  private static int PatchToilsHaulSafety(Harmony harmony) {
+    int count = 0;
+    Type[] nested = typeof(Toils_Haul).GetNestedTypes(
+      BindingFlags.NonPublic | BindingFlags.Public);
+    var simPrefix = new HarmonyMethod(
+      typeof(ParallelHazardGuards), nameof(EnterSimulationLock)) {
+      priority = Priority.First
+    };
+    var placePrefix = new HarmonyMethod(
+      typeof(ParallelHazardGuards), nameof(PrefixPlaceHauledThingInCell)) {
+      priority = Priority.First
+    };
+    var simFinalizer = new HarmonyMethod(
+      typeof(ParallelHazardGuards), nameof(ExitSimulationLock)) {
+      priority = Priority.Last
+    };
+
+    for (int i = 0; i < nested.Length; i++) {
+      Type closureType = nested[i];
+      foreach (MethodInfo m in AccessTools.GetDeclaredMethods(closureType)) {
+        if (m.IsStatic ||
+            m.IsAbstract ||
+            m.IsGenericMethodDefinition ||
+            m.ReturnType != typeof(void) ||
+            m.GetParameters().Length != 0) {
+          continue;
+        }
+
+        if (m.Name.Contains("StartCarryThing", StringComparison.Ordinal)) {
+          harmony.Patch(m, prefix: simPrefix, finalizer: simFinalizer);
+          count++;
+        } else if (m.Name.Contains(
+            "PlaceHauledThingInCell", StringComparison.Ordinal)) {
+          FieldInfo? toilField = AccessTools.Field(closureType, "toil");
+          if (_getPlaceHauledToil == null &&
+              toilField != null &&
+              toilField.FieldType == typeof(Toil)) {
+            _getPlaceHauledToil = CompileToilGetter(closureType, toilField);
+            harmony.Patch(m, prefix: placePrefix, finalizer: simFinalizer);
+          } else {
+            harmony.Patch(m, prefix: simPrefix, finalizer: simFinalizer);
+          }
+          count++;
+        }
+      }
+    }
+
+    return count;
+  }
+
+  private static Func<object, Toil?> CompileToilGetter(
+    Type closureType,
+    FieldInfo toilField) {
+    var dm = new DynamicMethod(
+      "PE_GetPlaceHauledToil",
+      typeof(Toil),
+      new[] { typeof(object) },
+      closureType,
+      skipVisibility: true);
+    ILGenerator il = dm.GetILGenerator();
+    il.Emit(OpCodes.Ldarg_0);
+    il.Emit(OpCodes.Castclass, closureType);
+    il.Emit(OpCodes.Ldfld, toilField);
+    il.Emit(OpCodes.Ret);
+    return dm.CreateDelegate<Func<object, Toil?>>();
+  }
+
+  private static bool PrefixPlaceHauledThingInCell(
+    object? __instance,
+    out bool __state) {
+    if (!ParallelTickContext.IsWorkerThread) {
+      __state = false;
+      return true;
+    }
+
+    SimulationLock.Enter();
+    __state = true;
+    if (__instance != null && _getPlaceHauledToil != null) {
+      Pawn? actor = _getPlaceHauledToil(__instance)?.actor;
+      if (actor != null && actor.carryTracker?.CarriedThing == null) {
+        // Another worker may have dropped or destroyed CarriedThing after
+        // the pawn's previous DriverTick; PatherArrived advances straight
+        // through Instant toils without re-checking departing fail
+        // conditions. End the job without holding SimulationLock for a
+        // replacement search so the next tick uses optimistic parallel AI.
+        if (actor.jobs?.curJob != null) {
+          actor.jobs.EndCurrentJob(
+            JobCondition.Incompletable,
+            startNewJob: false,
+            canReturnToPool: true);
+        }
+        return false;
+      }
+    }
+    return true;
   }
 
   private static bool PrefixBlueprintTryReplaceWithSolidThing(

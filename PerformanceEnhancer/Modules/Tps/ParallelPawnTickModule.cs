@@ -120,7 +120,8 @@ public sealed class ParallelPawnTickModule : PatchModuleBase {
     "StunHandler",
     "GrammarResolverSimple",
     "GrammarResolverSimpleStringExtensions",
-    "GenConstruct"
+    "GenConstruct",
+    "Toils_Haul"
   };
 
   /// <summary>
