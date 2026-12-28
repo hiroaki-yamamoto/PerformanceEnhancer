@@ -468,12 +468,14 @@ internal static partial class ParallelHazardGuards {
       harmony, thingType, nameof(Thing.TryAbsorbStack),
       new[] { typeof(Thing), typeof(bool) });
 
-    // Serialize Verb.TryStartCastOn (6-arg target) so concurrent combat
-    // attacks cannot race on verb state, caster/target stances, stunner,
-    // or mid-cast death/despawn transitions.
+    // Serialize Verb casting, bursting ticks, and resets so concurrent
+    // combat attacks cannot race on verb state, caster/target stances,
+    // mindState, stunner, castCompleteCallback, MVCF verb comps, or
+    // mid-burst death/despawn transitions.
+    Type verbType = typeof(Verb);
     count += PatchWrappedSimulationLock(
       harmony,
-      typeof(Verb),
+      verbType,
       nameof(Verb.TryStartCastOn),
       new[] {
         typeof(LocalTargetInfo),
@@ -483,6 +485,25 @@ internal static partial class ParallelHazardGuards {
         typeof(bool),
         typeof(bool)
       });
+    count += PatchWrappedGuardByName(
+      harmony,
+      verbType,
+      "TryCastNextBurstShot",
+      Type.EmptyTypes,
+      nameof(PrefixVerbTryCastNextBurstShot),
+      nameof(ExitSimulationLock));
+    count += PatchWrappedGuardByName(
+      harmony,
+      verbType,
+      nameof(Verb.VerbTick),
+      Type.EmptyTypes,
+      nameof(PrefixVerbTick),
+      nameof(ExitSimulationLock));
+    count += PatchWrappedSimulationLock(
+      harmony,
+      verbType,
+      nameof(Verb.Reset),
+      Type.EmptyTypes);
 
     // Pawn_CarryTracker (serializes SplitOff -> ThingOwner.TryAdd so
     // concurrent stack mutations cannot cause TryAdd to return > 0 while
@@ -618,6 +639,63 @@ internal static partial class ParallelHazardGuards {
       count++;
     }
     return count;
+  }
+
+  private static bool PrefixVerbTryCastNextBurstShot(
+    Verb __instance,
+    out bool __state) {
+    if (!ParallelTickContext.IsWorkerThread) {
+      __state = false;
+      return true;
+    }
+    SimulationLock.Enter();
+    __state = true;
+    if (__instance == null) {
+      return false;
+    }
+    if (!IsVerbBurstValid(__instance, requireMindState: true)) {
+      __instance.Reset();
+      return false;
+    }
+    return true;
+  }
+
+  private static bool PrefixVerbTick(
+    Verb __instance,
+    out bool __state) {
+    if (!ParallelTickContext.IsWorkerThread ||
+        __instance == null ||
+        __instance.state != VerbState.Bursting) {
+      __state = false;
+      return true;
+    }
+    SimulationLock.Enter();
+    __state = true;
+    // Reset invalid casters so vanilla VerbTick skips the bursting branch
+    // while still maintaining/cleaning up maintainedEffecters.
+    if (!IsVerbBurstValid(__instance, requireMindState: false)) {
+      __instance.Reset();
+    }
+    return true;
+  }
+
+  private static bool IsVerbBurstValid(Verb verb, bool requireMindState) {
+    Thing? caster = verb.caster;
+    if (caster == null ||
+        caster.Destroyed ||
+        !caster.Spawned ||
+        verb.verbProps == null) {
+      return false;
+    }
+    if (caster is Pawn pawn) {
+      if (pawn.Dead || pawn.stances == null) {
+        return false;
+      }
+      if (requireMindState && pawn.mindState == null) {
+        return false;
+      }
+    }
+    return true;
   }
 
   private static void SnapshotAttackTargetListPostfix(
