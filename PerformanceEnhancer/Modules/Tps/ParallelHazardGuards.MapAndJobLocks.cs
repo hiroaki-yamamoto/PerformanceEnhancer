@@ -857,9 +857,7 @@ internal static partial class ParallelHazardGuards {
     for (int i = 0; i < codes.Count; i++) {
       CodeInstruction cur = codes[i];
       if (pendingContinueLabel.HasValue) {
-        var cloned = cur.Clone();
-        cloned.labels.Add(pendingContinueLabel.Value);
-        cur = cloned;
+        cur.labels.Add(pendingContinueLabel.Value);
         pendingContinueLabel = null;
       }
 
@@ -1011,9 +1009,7 @@ internal static partial class ParallelHazardGuards {
       return codes;
     }
 
-    var finalRet = output[^1].Clone();
-    finalRet.labels.Add(retLabel);
-    output[^1] = finalRet;
+    output[^1].labels.Add(retLabel);
     return output;
   }
 
