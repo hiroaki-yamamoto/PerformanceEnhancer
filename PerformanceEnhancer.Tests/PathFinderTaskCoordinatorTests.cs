@@ -222,13 +222,13 @@ public sealed class PathFinderTaskCoordinatorTests {
     Assert.True(coord.TotalPrepRefreshes > 0);
     Assert.Equal(0, coord.ActiveSearches);
     if (Environment.ProcessorCount >= 2) {
-      Assert.True(
-        coord.PeakConcurrentSearches >= 2,
-        String.Format("""
-        coord.PeakConcurrentSearches should be more than / euqals to 2,
-         currently: {0}, nump: {1}
-        """, coord.PeakConcurrentSearches, Environment.ProcessorCount)
+      Console.WriteLine(
+        "Environment.ProcessorCount: {0}", Environment.ProcessorCount
       );
+      Console.WriteLine(
+        "coord.PeakConcurrentSearches: {0}", coord.PeakConcurrentSearches
+      );
+      Assert.True(coord.PeakConcurrentSearches >= 2);
     }
   }
 
