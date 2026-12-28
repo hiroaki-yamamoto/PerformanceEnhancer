@@ -58,10 +58,15 @@ internal static partial class ParallelHazardGuards {
   [ThreadStatic]
   private static List<IntVec3>? _workerTmpPeekCells;
 
+  private const int CorpseRitualObservedGraceTicks = 60000;
+
   private static Func<object, Toil?>? _getPlaceHauledToil;
   private static Func<object, Toil?>? _getPlacedThingsToil;
   private static Func<object, TargetIndex>? _getPlacedThingsContainerIndex;
   private static bool _meleeThreatHasForeignPatches;
+  private static AccessTools.FieldRef<Corpse, ThingOwner<Pawn>>?
+    _corpseInnerContainerRef;
+  private static bool _corpseGiveObservedHasForeignPatches;
 
   private readonly struct JobDriverTickState {
     public readonly JobTickGate? Gate;
@@ -494,6 +499,10 @@ internal static partial class ParallelHazardGuards {
     count += PatchWrappedSimulationLock(
       harmony, typeof(Corpse), nameof(Corpse.Destroy),
       new[] { typeof(DestroyMode) });
+    // Concurrent PawnObserver scans may visit a Corpse from a ListerThings
+    // snapshot or before base.Destroy removes it; guard observation lock-free
+    // with a single InnerPawn capture.
+    count += PatchCorpseObservedSafety(harmony);
     // Pawn overrides DeSpawn/Destroy/Kill and invokes
     // PawnComponentsUtility.RemoveComponentsOnDespawned/OnKilled outside
     // Thing's base methods; serialize them so PatherTick and other Level 1
@@ -1329,6 +1338,148 @@ internal static partial class ParallelHazardGuards {
   private static bool IsBrfalseOpcode(OpCode op) =>
     op == OpCodes.Brfalse || op == OpCodes.Brfalse_S;
 
+  private static int PatchCorpseObservedSafety(Harmony harmony) {
+    EnsureThingMapIndexRef();
+    FieldInfo? innerContainerField = AccessTools.Field(
+      typeof(Corpse), "innerContainer");
+    if (innerContainerField != null &&
+        innerContainerField.FieldType == typeof(ThingOwner<Pawn>)) {
+      _corpseInnerContainerRef =
+        AccessTools.FieldRefAccess<Corpse, ThingOwner<Pawn>>(
+          "innerContainer");
+    }
+
+    MethodInfo? method = AccessTools.Method(
+      typeof(Corpse),
+      nameof(Corpse.GiveObservedHistoryEvent),
+      new[] { typeof(Pawn) });
+    if (method == null) {
+      return 0;
+    }
+
+    _corpseGiveObservedHasForeignPatches =
+      HarmonyPatchHelper.HasForeignPatches(method);
+
+    return HarmonyPatchHelper.PatchOptional(
+      harmony,
+      typeof(Corpse),
+      nameof(Corpse.GiveObservedHistoryEvent),
+      new[] { typeof(Pawn) },
+      typeof(ParallelHazardGuards),
+      prefix: nameof(PrefixCorpseGiveObservedHistoryEvent),
+      finalizer: _corpseGiveObservedHasForeignPatches
+        ? nameof(FinalizerCorpseGiveObservedHistoryEvent)
+        : null,
+      prefixPriority: Priority.First,
+      finalizerPriority: Priority.Last);
+  }
+
+  private static bool PrefixCorpseGiveObservedHistoryEvent(
+    Corpse? __instance,
+    ref HistoryEventDef? __result) {
+    if (!ParallelTickContext.IsWorkerThread) {
+      return true;
+    }
+    if (__instance == null || __instance.Destroyed) {
+      __result = null;
+      return false;
+    }
+    Pawn? innerPawn = TryGetCorpseInnerPawnSafe(__instance);
+    if (innerPawn == null) {
+      __result = null;
+      return false;
+    }
+    if (_corpseGiveObservedHasForeignPatches) {
+      return true;
+    }
+    __result = EvaluateCorpseObservedHistoryEvent(__instance, innerPawn);
+    return false;
+  }
+
+  private static Exception? FinalizerCorpseGiveObservedHistoryEvent(
+    Corpse? __instance,
+    Exception? __exception,
+    ref HistoryEventDef? __result) {
+    if (!ParallelTickContext.IsWorkerThread || __exception == null) {
+      return __exception;
+    }
+    if ((__exception is NullReferenceException or
+         ArgumentOutOfRangeException) &&
+        (__instance == null ||
+         __instance.Destroyed ||
+         TryGetCorpseInnerPawnSafe(__instance) == null)) {
+      __result = null;
+      return null;
+    }
+    return __exception;
+  }
+
+  private static Pawn? TryGetCorpseInnerPawnSafe(Corpse corpse) {
+    ThingOwner<Pawn>? container = _corpseInnerContainerRef != null
+      ? _corpseInnerContainerRef(corpse)
+      : null;
+    if (container == null) {
+      try {
+        return corpse.InnerPawn;
+      } catch (ArgumentOutOfRangeException) {
+        return null;
+      }
+    }
+    List<Pawn>? list = container.InnerListForReading;
+    if (list == null || list.Count <= 0) {
+      return null;
+    }
+    try {
+      return list[0];
+    } catch (ArgumentOutOfRangeException) {
+      return null;
+    }
+  }
+
+  private static HistoryEventDef? EvaluateCorpseObservedHistoryEvent(
+    Corpse corpse,
+    Pawn innerPawn) {
+    if (innerPawn.def == null) {
+      return null;
+    }
+    RaceProperties? raceProps = innerPawn.RaceProps;
+    if (raceProps == null || !raceProps.Humanlike) {
+      return null;
+    }
+    Pawn_HealthTracker? health = Volatile.Read(ref innerPawn.health);
+    if (health == null) {
+      return null;
+    }
+    if (health.killedByRitual &&
+        Find.TickManager.TicksGame - corpse.timeOfDeath <
+          CorpseRitualObservedGraceTicks) {
+      return null;
+    }
+    if (corpse.Destroyed) {
+      return null;
+    }
+    Map? map = GetThingMapSafe(corpse);
+    bool stored;
+    if (map != null) {
+      IntVec3 pos = corpse.Position;
+      HaulDestinationManager? hdm = map.haulDestinationManager;
+      stored = hdm != null &&
+        pos.InBounds(map) &&
+        hdm.SlotGroupParentAt(pos) is Thing;
+    } else {
+      if (corpse.Destroyed) {
+        return null;
+      }
+      stored = corpse.ParentHolder is IHaulDestination and Thing;
+    }
+    if (stored) {
+      return null;
+    }
+    return corpse.IsNotFresh()
+      ? HistoryEventDefOf.ObservedLayingRottingCorpse
+      : HistoryEventDefOf.ObservedLayingCorpse;
+  }
+
   private static bool PrefixJobDriverClearToils(JobDriver __instance) {
     if (!ParallelTickContext.IsWorkerThread) {
       return true;
@@ -1873,11 +2024,15 @@ internal static partial class ParallelHazardGuards {
   }
 
   [MethodImpl(MethodImplOptions.AggressiveInlining)]
-  private static Map? GetActorMapSafe(Pawn actor) {
+  private static Map? GetActorMapSafe(Pawn actor) =>
+    GetThingMapSafe(actor);
+
+  [MethodImpl(MethodImplOptions.AggressiveInlining)]
+  private static Map? GetThingMapSafe(Thing thing) {
     if (_thingMapIndexRef == null) {
-      return actor.Map;
+      return thing.Map;
     }
-    sbyte mapIdx = _thingMapIndexRef(actor);
+    sbyte mapIdx = _thingMapIndexRef(thing);
     if (mapIdx < 0) {
       return null;
     }
