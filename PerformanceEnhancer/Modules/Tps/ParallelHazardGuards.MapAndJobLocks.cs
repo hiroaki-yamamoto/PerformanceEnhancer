@@ -406,23 +406,10 @@ internal static partial class ParallelHazardGuards {
     count += PatchAllWrappedSimulationLock(
       harmony, jobTracker, "CleanupCurrentJob");
 
-    // Pawn_WorkSettings: guards lazy CacheWorkGiversInOrder (static
-    // wtsByPrio) and foreign patches such as WorkRoles that read/write
-    // non-thread-safe static caches on work-giver/priority lookups.
-    count += PatchMethodsWrappedSimulationLock(
-      harmony,
-      typeof(Pawn_WorkSettings),
-      "get_WorkGiversInOrderNormal",
-      "get_WorkGiversInOrderEmergency",
-      "CacheWorkGiversInOrder",
-      nameof(Pawn_WorkSettings.GetPriority),
-      nameof(Pawn_WorkSettings.SetPriority),
-      nameof(Pawn_WorkSettings.Disable),
-      nameof(Pawn_WorkSettings.DisableAll),
-      nameof(Pawn_WorkSettings.EnableAndInitialize),
-      nameof(Pawn_WorkSettings.EnableAndInitializeIfNotAlreadyInitialized),
-      nameof(Pawn_WorkSettings.Notify_DisabledWorkTypesChanged),
-      nameof(Pawn_WorkSettings.Notify_UseWorkPrioritiesChanged));
+    // Pawn_WorkSettings: lock-free GetPriority and ordered WorkGiver
+    // snapshots; falls back to SimulationLock when foreign patches (such as
+    // WorkRoles) are attached or priorities are uninitialized.
+    count += PatchWorkSettingsConcurrentSafety(harmony);
 
     // WorkGiver_DoBill static scratch buffers
     Type doBill = typeof(WorkGiver_DoBill);

@@ -35,6 +35,9 @@ internal static partial class ParallelHazardGuards {
   //      - Per-PathFinder DataLock (RW; concurrent A* PathFinderJob.Execute
   //        holds Level 2 read only without Level 1; mapData gather and grid
   //        rebuilds acquire Level 1 -> Level 2 write).
+  //      - Per-Pawn_WorkSettings DualListSnapshotCache gate (lock-free read
+  //        fast paths for GetPriority and WorkGiversInOrder* snapshots;
+  //        mutators acquire Level 1 -> per-instance BeginWrite/EndWrite).
   //      - ReservationLock (RW), CapacityCacheLock (RW), RoomStatsLock (RW),
   //        MapPawnsSpawnedLock (RW), ListerMergeablesLock (RW),
   //        ResourceCounterLock (RW): writers acquire Level 1 -> Level 2 write;
@@ -123,6 +126,7 @@ internal static partial class ParallelHazardGuards {
     PendingAbilitySymbols.Clear();
     PendingInteractionSymbols.Clear();
     ClearConcurrentSnapshotCaches();
+    ClearWorkSettingsCaches();
     ClearPathFindingCaches();
     ClearJobSearchCaches();
   }
@@ -133,6 +137,7 @@ internal static partial class ParallelHazardGuards {
   /// </summary>
   public static void ClearWorkerBuffers() {
     ClearWorkerScratchBuffers();
+    ClearWorkerWorkSettingsBuffers();
     ClearWorkerPeekCells();
     ClearWorkerJobSearchBuffers();
     ClearWorkerForeignBuffers();
@@ -198,6 +203,8 @@ internal static partial class ParallelHazardGuards {
         _ = def.Worker;
       }
     }
+
+    PreloadWorkGiverWorkers();
   }
 
   // ---- Shared Harmony guard patching shortcuts ----
