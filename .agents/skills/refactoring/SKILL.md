@@ -21,3 +21,7 @@ description: |
 - If asynchronous processing, concurrent processing, or parallel processing
   is being used, and exclusive processing is used, replace them with
   lock-free/write-wait-free implementations if possible.
+- When asynchronous processing, concurrent processing, or parallel processing
+  is being performed, data sharing should be done using
+  lock-free/write-wait-free implementations as much as possible,
+  and exclusive operations should be minimized.
